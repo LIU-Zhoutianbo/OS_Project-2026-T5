@@ -1,93 +1,94 @@
-# OS_Project-2026-T5
+# OS Robot：階段 2 軟體基礎模組
 
+## 1. 預設硬體型態（全部參數在 `include/config.h`）
 
+| 接埠 | 裝置 | 用途 |
+|---|---|---|
+| Out A | 中型馬達 | 夾爪（正轉 = 夾緊） |
+| Out B / C | 大型馬達 ×2 | 左輪 / 右輪（差速驅動，後方萬向球） |
+| Out D | 大型馬達 | 投射臂（catapult，正轉 = 揮出） |
+| In 1 | 超音波 | 朝前，量牆距做位置校正 |
+| In 2 | 陀螺儀 | 水平裝在車體中心 |
+| In 3 | 顏色感測器 | 朝下裝在車頭，偵測中線 |
+| In 4 | 觸碰感測器 | 夾爪內側，判斷有沒有夾到球 |
 
-## Getting started
+軟體環境是 EV3 + ev3dev + [ev3dev-c](https://github.com/in4lio/ev3dev-c)，輪徑 56 mm。
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+**座標系**：原點在我方左後角，x 沿底線向右，y 朝中線。θ 逆時針為正，90° 表示車頭朝中線。
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+> 機構做好以後，一定要實測並修改 `config.h` 裡標 TODO 的數值：場地尺寸、`AXLE_TRACK_MM`、`ROBOT_FRONT/BACK_MM`、感測器位置，還有各馬達的 `*_DIR`。
 
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## 2. Thread 架構
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.eurecom.fr/liuzh/os_project-2026-t5.git
-git branch -M main
-git push -uf origin main
+            ┌────────────┐ 100Hz  snapshot (mutex)  ┌────────────┐
+  硬體 ───► │  sensors   │ ───────────────────────► │  position  │ ← cond_wait 等新資料
+            └────────────┘    cond_broadcast        └─────┬──────┘
+                                                          │ pose (mutex)
+            ┌────────────┐                                 ▼
+            │  midline   │ ◄──── pose + color ─────  ┌────────────┐
+            │ (prio 60)  │ ── drive_override ──────► │ main/策略  │ move_* / gripper / launcher
+            └────────────┘                           └────────────┘
+            ┌────────────┐   cond_timedwait 180 s
+            │ gametimer  │ ── game_over (atomic) ──► 所有模組 + HAL 拒絕馬達指令
+            └────────────┘
 ```
 
-## Integrate with your tools
+和 OS 課程相關的設計重點：
 
-* [Set up project integrations](https://gitlab.eurecom.fr/liuzh/os_project-2026-t5/-/settings/integrations)
+- **單一寫入者**：只有 sensors thread 會讀硬體，其他 thread 讀 snapshot，所以不會兩個 thread 同時存取 sysfs。
+- **Producer / consumer**：position thread 用 `pthread_cond_timedwait` 阻塞等待新資料，不會 busy-wait。
+- **馬達仲裁**：safety 先設定 atomic 旗標，再拿 `drive_lock`。`drive_set()` 拿到鎖之後會再檢查一次旗標，所以不會出現「safety 剛停車，movement 又把馬達打開」的 race condition。
+- **週期性 thread**：用 `clock_nanosleep(TIMER_ABSTIME)`，週期不會累積漂移。
+- **即時排程**：嘗試設 `SCHED_FIFO` 優先權（safety > timer > sensors > position）。沒有 root 權限時自動退回一般排程。
+- **雙重保險停機**：時間到時 `game_over` 這個 atomic 旗標生效，HAL 也會直接拒絕所有 run 指令。
+- 已用 **ThreadSanitizer** 跑過全部測試情境，結果是 0 個 data race。
 
-## Collaborate with your team
+## 3. 檔案與分工建議（4 人）
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+| 人 | 檔案 |
+|---|---|
+| A | `movement.c`：直走、原地轉、goto、馬達仲裁 |
+| B | `sensors.c`、`position.c`：感測 thread、里程計與陀螺儀融合、撞牆／超音波校正 |
+| C | `gripper.c`、`launcher.c`、`actuator.c` |
+| D | `safety.c`（中線 thread、3 分鐘 timer）、`main.c`、`hal_*.c` |
 
-## Test and Deploy
+共用的部分：`config.h`、`common.c`、`robot_state.c`。
 
-Use the built-in continuous integration in GitLab.
+## 4. 編譯與測試
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```bash
+# 筆電上的模擬器（不用機器人，就能測 thread 和控制邏輯）
+make SIM=1
+./robot_sim -n straight 800     # -n：關掉中線保護，只在桌上測試時使用
+./robot_sim -n turn 90
+./robot_sim -n square 400       # 檢查里程計漂移
+./robot_sim -n wall             # 撞牆校正
+./robot_sim -n us               # 超音波校正
+./robot_sim grip | launch
+./robot_sim midline             # 故意衝向中線，safety 必須擋下來
+./robot_sim -t 5 timer          # 5 秒後 timer 必須停掉所有馬達
+./robot_sim -y -t 40 run        # 完整比賽流程（示範策略）
 
-***
+# EV3 真機（在 brick 上，或在 ev3dev cross-compile docker 裡）
+cd ev3dev-c/source/ev3 && make          # 先編好函式庫
+cd os_robot && make EV3DEV_C=../ev3dev-c
+./robot sensors                          # 先確認每個感測器都抓得到
+```
 
-# Editing this README
+模擬器裡右輪故意比左輪大 1.5%，陀螺儀也會漂移。直走 800 mm 時航向仍維持在 ±0.5° 內，估計位置和真實位置差不到 3 mm。
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+## 5. 上機調參順序
 
-## Suggestions for a good README
+1. `./robot sensors`：確認 `*_DIR` 方向正確。輪子往前轉時 tacho 要增加，左轉時陀螺儀讀值要增加。
+2. `straight 1000`：用捲尺量實際距離，修正 `WHEEL_DIAMETER_MM`。
+3. 把陀螺儀拔掉跑 `turn 360`，修正 `AXLE_TRACK_MM`。這個值決定沒有陀螺儀時的備援精度。
+4. 調 `HEADING_KP/KD`（直走會左右晃就調小）和 `TURN_KP`。
+5. `midline`：在真實場地上確認停車距離，並確認顏色感測器讀到的中線顏色編號。
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+## 6. 給階段 3 的注意事項
 
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+- 所有 `move_*` 都是阻塞式，回傳 `MOVE_ABORT_SAFETY` 時，策略要決定下一步怎麼走。
+- 連續轉彎請用 `move_turn_to()` 指定絕對角度，不要連續呼叫 `move_turn()`，否則每次 ±1° 的誤差會累積。
+- 起始位置車尾貼著牆，原地轉之前要先往前開 50 mm 以上，否則車尾角落會撞牆。
+- `strategy_run()` 裡的球座標只是示範，要換成實際場地上的位置。
