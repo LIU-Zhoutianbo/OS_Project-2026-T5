@@ -24,6 +24,7 @@ typedef enum {
     MOVE_ABORT_GAMEOVER,   /* 3 分鐘到 / 程式結束 */
     MOVE_STALLED,          /* 卡住（撞到東西） */
     MOVE_TIMEOUT,
+    MOVE_BLOCKED,          /* blocked for BLOCK_ESCAPE_MS: backed off the other way, plan something else */
     MOVE_ERROR
 } move_result_t;
 
@@ -39,6 +40,12 @@ move_result_t move_turn(double deg, int max_speed);             /* 正 = 逆時�
 move_result_t move_turn_to(double abs_deg, int max_speed);      /* 轉到場地絕對角度 */
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse);
 move_result_t move_until_stall(int speed, unsigned timeout_ms, double max_mm);  /* 撞牆用，卡住 = MOVE_OK；倒車時車尾觸碰按下 = MOVE_OK */
+
+/* Like move_straight, but when something keeps blocking the way (fence, object, opponent) it keeps trying
+ * for BLOCK_ESCAPE_MS, then backs off ESCAPE_BACKOFF_MM the other way and returns MOVE_BLOCKED. */
+move_result_t move_straight_escape(double mm, int max_speed);
+/* Would turning in place by deg swing any part of the robot outline into a fence? */
+bool move_turn_clear(double deg);
 
 /* 前方防撞（超音波）。預設開啟；靠近要夾的物體前請關掉，夾完再開 */
 void move_set_front_guard(bool on);

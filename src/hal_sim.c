@@ -39,6 +39,17 @@ static sim_motor_t     mot[MOTOR_COUNT];
 static double          tx, ty, tth;       /* 真實位姿：mm, mm, rad (CCW) */
 static double          sim_time_s;
 
+/* ---- game objects in the simulated world ----
+ * Positions come from OUR_OBJECTS_INIT plus a deliberate error (the robot must NOT rely on them). An object
+ * can be carried by the claw, and slides away when the striker hits it. */
+typedef struct { double x, y, vx, vy; bool carried; } sim_obj_t;
+static const double sim_obj_init[][2] = { OUR_OBJECTS_INIT_XY };
+#define SIM_N_OBJ ((int)(sizeof sim_obj_init / sizeof sim_obj_init[0]))
+static const double sim_obj_err[SIM_N_OBJ][2] = { {35, -30}, {-40, 25}, {30, 40}, {-30, -35}, {25, 30} };
+static sim_obj_t sobj[SIM_N_OBJ];
+#define SIM_OBJ_R          27.0
+#define SIM_FRICTION       1280.0    /* mm/s^2, a puck-like slide: 1.6 m/s -> about 1 m */
+
 const char *hal_backend_name(void) { return "simulator"; }
 bool hal_motor_present(motor_id_t m)   { return m < MOTOR_COUNT; }
 bool hal_sensor_present(sensor_id_t s) { return s < SENSOR_COUNT; }
@@ -55,6 +66,67 @@ static double penetration(double x, double y, double th)
         worst = fmax(worst, fmax(-wy, wy - FIELD_LENGTH_MM));
     }
     return worst;
+}
+
+/* robot frame (fore, left) of a world point */
+static void to_robot(double x, double y, double *f, double *l)
+{
+    double dx = x - tx, dy = y - ty, c = cos(tth), s = sin(tth);
+    *f = dx * c + dy * s;
+    *l = -dx * s + dy * c;
+}
+
+/* index of an object sitting between the claw prongs, or -1 (caller holds sim_lock) */
+static int obj_in_claw(void)
+{
+    for (int i = 0; i < SIM_N_OBJ; i++) {
+        double f, l;
+        to_robot(sobj[i].x, sobj[i].y, &f, &l);
+        if (fabs(f - HOLD_OBJ_AHEAD_MM) < 45.0 && fabs(l) < 45.0) return i;
+    }
+    return -1;
+}
+
+static void step_objects(double dt)
+{
+    /* the claw: closed on an object -> it is carried; open again -> released where it is */
+    sim_motor_t *g = &mot[MOTOR_GRIPPER];
+    double closed_frac = (g->pos - g->lo) / (double)GRIP_CLOSE_DEG;
+    int in_claw = obj_in_claw();
+    for (int i = 0; i < SIM_N_OBJ; i++) {
+        sim_obj_t *o = &sobj[i];
+        if (!o->carried && i == in_claw && closed_frac > 0.5) o->carried = true;
+        if (o->carried && closed_frac < 0.3) o->carried = false;
+        if (o->carried) {
+            o->x = tx + HOLD_OBJ_AHEAD_MM * cos(tth); o->y = ty + HOLD_OBJ_AHEAD_MM * sin(tth);
+            o->vx = o->vy = 0;
+            continue;
+        }
+        /* striker: arm moving fast through the contact zone -> the object leaves at the arm tip speed */
+        sim_motor_t *l = &mot[MOTOR_LAUNCHER];
+        double sp = hypot(o->vx, o->vy);
+        if (sp < 1.0 && fabs(l->vel) > 250.0 && l->pos - l->lo >= 30.0 && l->pos - l->lo < 60.0) {   /* arm passes the horizontal */
+            double f, lat;
+            to_robot(o->x, o->y, &f, &lat);
+            if (fabs(f - STRIKER_PLANE_FORE_MM) < 45.0 && lat > STRIKER_CONTACT_LEFT_MM - 10.0 &&
+                lat < STRIKER_CONTACT_LEFT_MM + 2 * OBJ_HALF_MM + 10.0) {
+                double tip = fabs(l->vel) * M_PI / 180.0 * STRIKER_ARM_MM;     /* mm/s */
+                o->vx = -sin(tth) * tip; o->vy = cos(tth) * tip;
+            }
+        }
+        sp = hypot(o->vx, o->vy);
+        if (sp > 1.0) {
+            double ns = fmax(0.0, sp - SIM_FRICTION * dt);
+            o->vx *= ns / sp; o->vy *= ns / sp;
+            o->x += o->vx * dt; o->y += o->vy * dt;
+            if (o->x < OBJ_HALF_MM || o->x > FIELD_WIDTH_MM - OBJ_HALF_MM ||
+                o->y < OBJ_HALF_MM || o->y > FIELD_LENGTH_MM - OBJ_HALF_MM) {
+                o->x = clampd(o->x, OBJ_HALF_MM, FIELD_WIDTH_MM - OBJ_HALF_MM);
+                o->y = clampd(o->y, OBJ_HALF_MM, FIELD_LENGTH_MM - OBJ_HALF_MM);
+                o->vx = o->vy = 0;
+            }
+        } else o->vx = o->vy = 0;
+    }
 }
 
 static void step_motor(sim_motor_t *m, double dt)
@@ -81,12 +153,15 @@ static void *sim_thread(void *arg)
         for (int i = 0; i < MOTOR_COUNT; i++) step_motor(&mot[i], dt);
 
         /* 夾爪 / 投射臂：機構極限 */
+        mot[MOTOR_GRIPPER].hi = mot[MOTOR_GRIPPER].lo + (obj_in_claw() >= 0 ? GRIP_CLOSE_DEG * 0.8 : GRIP_CLOSE_DEG + 10.0);
         for (int i = MOTOR_GRIPPER; i <= MOTOR_LAUNCHER; i++) {
             sim_motor_t *m = &mot[i];
             double np = m->pos + m->vel * dt;
             if (np < m->lo || np > m->hi) { np = clampd(np, m->lo, m->hi); m->vel = 0; }
             m->pos = np;
         }
+
+        step_objects(dt);
 
         /* 底盤 */
         double vl = mot[MOTOR_LEFT].vel * MM_PER_COUNT;
@@ -126,6 +201,8 @@ int hal_init(void)
     mot[MOTOR_LAUNCHER].lo = -20;
     mot[MOTOR_LAUNCHER].hi = -20 + LAUNCH_ANGLE_DEG + 40;
     tx = START_X_MM; ty = START_Y_MM; tth = DEG2RAD(START_THETA_DEG);
+    for (int i = 0; i < SIM_N_OBJ; i++)
+        sobj[i] = (sim_obj_t){ sim_obj_init[i][0] + sim_obj_err[i][0], sim_obj_init[i][1] + sim_obj_err[i][1], 0, 0, false };
     srand(1234);
     sim_run = true;
     if (thread_start(&sim_th, sim_thread, NULL, 0, "sim") != 0) return -1;
@@ -140,6 +217,8 @@ void hal_shutdown(void)
     pthread_join(sim_th, NULL);
     pthread_mutex_lock(&sim_lock);
     LOG("sim", "true final pose: x=%.1f y=%.1f th=%.1f", tx, ty, wrap_deg(RAD2DEG(tth)));
+    for (int i = 0; i < SIM_N_OBJ; i++)
+        LOG("sim", "object %d finally at (%.0f, %.0f)%s", i, sobj[i].x, sobj[i].y, sobj[i].carried ? " [in the claw]" : "");
     pthread_mutex_unlock(&sim_lock);
 }
 
@@ -230,17 +309,33 @@ int hal_gyro_read(int *deg)
 
 int hal_gyro_recalibrate(void) { sleep_ms(200); return 0; }
 
+/* distance along one ray to the first of: fence, object (circle) */
+static double sim_ray(double ox, double oy, double ang)
+{
+    double c = cos(ang), s = sin(ang), best = 1e9;
+    if (c >  1e-9) best = fmin(best, (FIELD_WIDTH_MM  - ox) /  c);
+    if (c < -1e-9) best = fmin(best, -ox / c);
+    if (s >  1e-9) best = fmin(best, (FIELD_LENGTH_MM - oy) /  s);
+    if (s < -1e-9) best = fmin(best, -oy / s);
+    for (int i = 0; i < SIM_N_OBJ; i++) {
+        double dx = sobj[i].x - ox, dy = sobj[i].y - oy;
+        double t = dx * c + dy * s;
+        if (t <= 0) continue;
+        double perp2 = dx * dx + dy * dy - t * t;
+        if (perp2 > SIM_OBJ_R * SIM_OBJ_R) continue;
+        best = fmin(best, t - sqrt(SIM_OBJ_R * SIM_OBJ_R - perp2));
+    }
+    return best;
+}
+
+/* the sonar beam is a cone: the nearest echo inside it is what the sensor reports */
 int hal_us_read(int *mm)
 {
     pthread_mutex_lock(&sim_lock);
-    double c = cos(tth), s = sin(tth);
-    double px = tx + US_OFFSET_MM * c, py = ty + US_OFFSET_MM * s;
-    pthread_mutex_unlock(&sim_lock);
+    double px = tx + US_OFFSET_MM * cos(tth), py = ty + US_OFFSET_MM * sin(tth);
     double best = 2550;
-    if (c > 1e-6)  best = fmin(best, (FIELD_WIDTH_MM - px) / c);
-    if (c < -1e-6) best = fmin(best, -px / c);
-    if (s > 1e-6)  best = fmin(best, (FIELD_LENGTH_MM - py) / s);
-    if (s < -1e-6) best = fmin(best, -py / s);
+    for (int k = -2; k <= 2; k++) best = fmin(best, sim_ray(px, py, tth + DEG2RAD(k * US_CONE_HALF_DEG / 2.0)));
+    pthread_mutex_unlock(&sim_lock);
     *mm = (int)clampd(best + (rand() % 11 - 5), 30, 2550);
     return 0;
 }

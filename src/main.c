@@ -19,6 +19,7 @@
 #include "gripper.h"
 #include "launcher.h"
 #include "safety.h"
+#include "objects.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -42,9 +43,7 @@ static void print_pose(const char *label)
  * back off, turn RIGHT 90 deg so that the LEFT side (striker) faces the midline, creep so that the
  * strike plane crosses the object, strike. The object slides north into the opponent's starting area.
  */
-typedef struct { double x, y; char kind; } field_object_t;
-static const field_object_t our_objects[] = { OUR_OBJECTS_INIT };
-#define N_OBJECTS        ((int)(sizeof our_objects / sizeof our_objects[0]))
+/* There is NO list of object coordinates here: objects are found with the ultrasonic sensor (objects.c). */
 #define SLOW_SPEED       350            /* count/s while the claw is around an object */
 #define STANDOFF_MM      120.0          /* stop this far before the claw position and range the object */
 #define CYCLE_MIN_MS     25000          /* do not start a new object with less time than this */
@@ -96,24 +95,76 @@ static int pickup_in_front(double expected_ahead)
     return -1;
 }
 
-/* Tests 2 / 5: go to a known object, face it and pick it up. */
-static int fetch_object(const field_object_t *o)
+/* Where to look from when nothing is visible from the current place (free spots on our half). */
+static const double scan_posts[][2] = { {600, 450}, {900, 450}, {450, 700}, {900, 700} };
+#define N_POSTS ((int)(sizeof scan_posts / sizeof scan_posts[0]))
+static int next_post;
+
+/* Go towards a detected object, look at it again from close range (it may have been pushed, or the first
+ * estimate was rough), then pick it up. */
+static int approach_and_pick(detected_obj_t t)
 {
-    move_set_front_guard(false);
     pose_t p;
     position_get(&p);
-    double d = hypot(o->x - p.x, o->y - p.y);
-    double ux = d > 1 ? (o->x - p.x) / d : 0, uy = d > 1 ? (o->y - p.y) / d : 1;
-    double stand = HOLD_OBJ_AHEAD_MM + STANDOFF_MM;               /* axle -> object centre at the stand-off point */
-    if (d > stand + 20.0) {
-        move_result_t r = move_goto(o->x - ux * stand, o->y - uy * stand, DRIVE_MAX_SPEED, false);
-        if (r != MOVE_OK) { LOG("main", "fetch: goto stand-off -> %s", move_result_str(r)); return -1; }
-        position_get(&p);
-        d = hypot(o->x - p.x, o->y - p.y);
+    const double stand = HOLD_OBJ_AHEAD_MM + SCAN_REFINE_MM;          /* axle -> object centre at the look-again spot */
+    double d = hypot(t.x - p.x, t.y - p.y);
+    if (d > stand + 30.0) {
+        double ux = (t.x - p.x) / d, uy = (t.y - p.y) / d;
+        move_set_front_guard(true);                                    /* something else in the way? stop in time */
+        move_result_t r = move_goto(t.x - ux * stand, t.y - uy * stand, DRIVE_MAX_SPEED, false);
+        if (r != MOVE_OK) {
+            LOG("main", "approach: goto -> %s", move_result_str(r));
+            if (r == MOVE_BLOCKED) objects_ignore_add(t.x, t.y, 80.0);  /* cannot get there: try another one */
+            return -1;
+        }
     }
-    double heading = RAD2DEG(atan2(o->y - p.y, o->x - p.x));
-    if (move_turn_to(heading, TURN_MAX_SPEED) != MOVE_OK) return -1;
+    position_get(&p);
+    if (move_turn_to(RAD2DEG(atan2(t.y - p.y, t.x - p.x)), TURN_MAX_SPEED) != MOVE_OK) return -1;
+
+    /* look again, narrow and close */
+    detected_obj_t again[6];
+    int n = objects_scan(false, SCAN_REFINE_HALF_DEG, again, 6);
+    if (n < 0) return -1;
+    int best = -1;
+    double bd = 180.0;
+    for (int i = 0; i < n; i++) {
+        double dd = hypot(again[i].x - t.x, again[i].y - t.y);
+        if (dd < bd) { bd = dd; best = i; }
+    }
+    if (best >= 0) {
+        LOG("main", "object refined: (%.0f, %.0f) -> (%.0f, %.0f)", t.x, t.y, again[best].x, again[best].y);
+        t = again[best];
+    } else {
+        LOG("main", "object not seen again, using the first estimate (%.0f, %.0f)", t.x, t.y);
+    }
+
+    position_get(&p);
+    d = hypot(t.x - p.x, t.y - p.y);
+    if (move_turn_to(RAD2DEG(atan2(t.y - p.y, t.x - p.x)), TURN_MAX_SPEED) != MOVE_OK) return -1;
     return pickup_in_front(d);
+}
+
+/* Tests 2 / 5: find the nearest object with the sonar (turning in place), drive to it, pick it up. */
+static int fetch_nearest(void)
+{
+    for (int attempt = 0; attempt < 5 && !game_is_over() && system_running(); attempt++) {
+        move_set_front_guard(true);
+        detected_obj_t objs[8];
+        int n = objects_scan(true, 0, objs, 8);
+        if (n < 0) return -1;
+        if (n == 0) {
+            if (next_post >= N_POSTS) { LOG("main", "no object seen anywhere"); return -1; }
+            const double *q = scan_posts[next_post++];
+            LOG("main", "nothing visible from here, looking from (%.0f, %.0f)", q[0], q[1]);
+            move_result_t r = move_goto(q[0], q[1], DRIVE_MAX_SPEED, false);
+            if (r == MOVE_ABORT_GAMEOVER) return -1;
+            continue;
+        }
+        LOG("main", "nearest object: (%.0f, %.0f), %.0f mm away", objs[0].x, objs[0].y, objs[0].range);
+        if (approach_and_pick(objs[0]) == 0) return 0;
+        gripper_open();
+    }
+    return -1;
 }
 
 /* Carry the held object so that it ends up centred on (obj_x, obj_y) with the robot facing north. */
@@ -137,7 +188,7 @@ static int release_and_strike(double obj_x, double obj_y, int power)
     position_get(&p);
     double back = p.y - axle_y;
     if (back > 3.0) {
-        if (move_straight(-back, DRIVE_MAX_SPEED) == MOVE_ABORT_GAMEOVER) return -1;
+        if (move_straight_escape(-back, DRIVE_MAX_SPEED) == MOVE_ABORT_GAMEOVER) return -1;
     } else if (back < -3.0) {
         LOG("main", "strike: robot is %.0f mm too close to the object for the striker reach", -back);
     }
@@ -163,7 +214,8 @@ static int place_in_center(void)
     if (carry_to(CENTER_TARGET_X_MM, PLACE_Y_MM) != MOVE_OK) return -1;
     gripper_open();
     sleep_ms(150);
-    move_straight(-150, DRIVE_MAX_SPEED);                         /* back off, claw clear of the object */
+    move_straight_escape(-150, DRIVE_MAX_SPEED);                  /* back off, claw clear of the object */
+    objects_ignore_add(CENTER_TARGET_X_MM, PLACE_Y_MM, 140.0);      /* do not take it back */
     return 0;
 }
 
@@ -183,19 +235,27 @@ static void align_start(void)
     print_pose("after align");
 }
 
-/* Demo game: first object into the central target, every other object sent to the opponent's start area. */
+/* Game: find the nearest object with the sonar, first one into the central target, every other one sent
+ * to the opponent's start area. No stored coordinates: positions are measured every time. */
 static void strategy_run(void)
 {
     print_pose("start");
     align_start();
+    objects_ignore_clear();
     bool center_done = false;
-    for (int i = 0; i < N_OBJECTS && !game_is_over() && system_running(); i++) {
+    int failures = 0;
+    for (int n = 0; !game_is_over() && system_running(); n++) {
         if (game_time_left_ms() < CYCLE_MIN_MS) { LOG("main", "not enough time for another object"); break; }
-        LOG("main", "object %d (%c) at (%.0f, %.0f), %d s left", i, our_objects[i].kind,
-            our_objects[i].x, our_objects[i].y, game_time_left_ms() / 1000);
-        if (fetch_object(&our_objects[i]) != 0) { LOG("main", "pick-up failed"); gripper_open(); continue; }
+        LOG("main", "cycle %d, %d s left", n, game_time_left_ms() / 1000);
+        if (fetch_nearest() != 0) {
+            LOG("main", "pick-up failed");
+            gripper_open();
+            if (++failures >= 3) { LOG("main", "giving up"); break; }
+            continue;
+        }
         int rc = center_done ? send_north(0) : place_in_center();
         if (rc == 0 && !center_done) center_done = true;
+        if (rc != 0) gripper_open();
         move_set_front_guard(true);
         print_pose("cycle done");
     }
@@ -217,14 +277,16 @@ static void usage(const char *prog)
            "  us               ultrasonic position correction\n"
            "  grip             calibrate gripper, grab, release\n"
            "  launch [pct]     home the side striker, strike once (default 100 %%), print peak arm speed\n"
+           "  scan             turn in place, list the objects the sonar finds (x, y, range)\n"
+           "  escape <mm>      drive; if blocked %d s, back off the other way (try it against a fence)\n"
            "  pickup           test 1: pick up the object right in front of the robot\n"
-           "  fetch <i>        test 2: drive to our object #i (see OUR_OBJECTS_INIT) and pick it up\n"
-           "  place [i]        test 3: pick object #i (default 0) and put it in the central target\n"
+           "  fetch            test 2: find the nearest object with the sonar, drive to it, pick it up\n"
+           "  place            test 3: fetch the nearest object and put it in the central target\n"
            "  send [pct]       test 4: object in front -> pick up, carry north, strike into the opponent area\n"
-           "  sendobj <i> [pct] test 5: fetch object #i and send it north\n"
+           "  sendobj [pct]    test 5: fetch the nearest object and send it north\n"
            "  midline          drive toward the midline, safety must stop it\n"
            "  timer            idle until game timer stops everything\n",
-           prog, GAME_DURATION_S);
+           prog, GAME_DURATION_S, BLOCK_ESCAPE_MS / 1000);
 }
 
 int main(int argc, char **argv)
@@ -242,7 +304,6 @@ int main(int argc, char **argv)
     }
     const char *cmd = optind < argc ? argv[optind] : "run";
     double arg  = optind + 1 < argc ? atof(argv[optind + 1]) : 0;
-    double arg2 = optind + 2 < argc ? atof(argv[optind + 2]) : 0;
 
     common_init();
     state_init();
@@ -313,20 +374,22 @@ int main(int argc, char **argv)
         int rc = pickup_in_front(-1);
         LOG("main", "pickup -> %s", rc == 0 ? "OK, holding the object" : "FAILED");
         sleep_ms(2000);
+    } else if (!strcmp(cmd, "scan")) {
+        detected_obj_t objs[8];
+        int n = objects_scan(true, 0, objs, 8);
+        LOG("main", "scan -> %d object(s)", n);
+        print_pose("after scan");
+    } else if (!strcmp(cmd, "escape")) {
+        move_set_front_guard(true);
+        move_result_t r = move_straight_escape(arg ? arg : 3000, DRIVE_MAX_SPEED);
+        LOG("main", "escape -> %s", move_result_str(r));
+        print_pose("after escape");
     } else if (!strcmp(cmd, "fetch")) {
-        int i = (int)arg;
-        if (i < 0 || i >= N_OBJECTS) { LOG("main", "object index 0..%d", N_OBJECTS - 1); }
-        else {
-            move_straight(150, DRIVE_MAX_SPEED);            /* leave the starting area first */
-            int rc = fetch_object(&our_objects[i]);
-            LOG("main", "fetch %d -> %s", i, rc == 0 ? "OK, holding the object" : "FAILED");
-            sleep_ms(2000);
-        }
+        int rc = fetch_nearest();
+        LOG("main", "fetch -> %s", rc == 0 ? "OK, holding the object" : "FAILED");
+        sleep_ms(2000);
     } else if (!strcmp(cmd, "place")) {
-        int i = (int)arg;
-        if (i < 0 || i >= N_OBJECTS) i = 0;
-        move_straight(150, DRIVE_MAX_SPEED);
-        if (fetch_object(&our_objects[i]) == 0) LOG("main", "place -> %s", place_in_center() == 0 ? "OK" : "FAILED");
+        if (fetch_nearest() == 0) LOG("main", "place -> %s", place_in_center() == 0 ? "OK" : "FAILED");
         else LOG("main", "place: pick-up failed");
     } else if (!strcmp(cmd, "send")) {
         int rc = pickup_in_front(-1);
@@ -334,15 +397,10 @@ int main(int argc, char **argv)
         LOG("main", "send -> %s", rc == 0 ? "OK" : "FAILED");
         sleep_ms(1000);
     } else if (!strcmp(cmd, "sendobj")) {
-        int i = (int)arg;
-        if (i < 0 || i >= N_OBJECTS) { LOG("main", "object index 0..%d", N_OBJECTS - 1); }
-        else {
-            move_straight(150, DRIVE_MAX_SPEED);
-            int rc = fetch_object(&our_objects[i]);
-            if (rc == 0) rc = send_north((int)arg2);
-            LOG("main", "sendobj %d -> %s", i, rc == 0 ? "OK" : "FAILED");
-            sleep_ms(1000);
-        }
+        int rc = fetch_nearest();
+        if (rc == 0) rc = send_north((int)arg);
+        LOG("main", "sendobj -> %s", rc == 0 ? "OK" : "FAILED");
+        sleep_ms(1000);
     } else if (!strcmp(cmd, "midline")) {
         move_result_t r = move_straight(FIELD_LENGTH_MM, DRIVE_MAX_SPEED);   /* 故意開過頭 */
         LOG("main", "midline test -> %s (violations: %d)", move_result_str(r), safety_violation_count());

@@ -10,8 +10,7 @@ CFLAGS  += -std=gnu11 -O2 -Wall -Wextra -Iinclude -pthread
 LDLIBS  += -lm -pthread
 
 SRC = src/common.c src/robot_state.c src/actuator.c src/sensors.c src/position.c \
-      src/movement.c src/gripper.c src/launcher.c src/safety.c src/main.c
-
+      src/movement.c src/objects.c src/gripper.c src/launcher.c src/safety.c src/main.c
 ifeq ($(SIM),1)
   SRC    += src/hal_sim.c
   TARGET  = robot_sim

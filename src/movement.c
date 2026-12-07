@@ -17,7 +17,7 @@ void move_set_front_guard(bool on) { atomic_store(&front_guard, on); }
 
 const char *move_result_str(move_result_t r)
 {
-    static const char *n[] = { "OK", "ABORT_SAFETY", "ABORT_GAMEOVER", "STALLED", "TIMEOUT", "ERROR" };
+    static const char *n[] = { "OK", "ABORT_SAFETY", "ABORT_GAMEOVER", "STALLED", "TIMEOUT", "BLOCKED", "ERROR" };
     return (unsigned)r < sizeof n / sizeof n[0] ? n[r] : "?";
 }
 
@@ -192,6 +192,63 @@ static double fence_safe_turn(double deg)
     return deg;
 }
 
+bool move_turn_clear(double deg)
+{
+    pose_t p;
+    position_get(&p);
+    return turn_is_clear(&p, deg);
+}
+
+/* ---------------- blocked / boundary awareness ---------------- */
+
+/* Is any point of the outline within margin of a fence? */
+static bool near_fence(const pose_t *p, double margin)
+{
+    double th = DEG2RAD(p->theta), c = cos(th), sn = sin(th);
+    for (int i = 0; i < ROBOT_OUTLINE_N; i++) {
+        double wx = p->x + ROBOT_OUTLINE[i][0] * c - ROBOT_OUTLINE[i][1] * sn;
+        double wy = p->y + ROBOT_OUTLINE[i][0] * sn + ROBOT_OUTLINE[i][1] * c;
+        if (wx < margin || wx > FIELD_WIDTH_MM - margin || wy < margin || wy > FIELD_LENGTH_MM - margin) return true;
+    }
+    return false;
+}
+
+move_result_t move_straight_escape(double mm, int max_speed)
+{
+    if (fabs(mm) < STRAIGHT_TOL_MM) return MOVE_OK;
+    const int dir = mm > 0 ? 1 : -1;
+    double remaining = fabs(mm);
+    uint64_t blocked_since = 0;
+
+    for (;;) {
+        pose_t a, b;
+        position_get(&a);
+        move_result_t r = move_straight(dir * remaining, max_speed);
+        if (r != MOVE_STALLED) return r;                 /* done, or aborted by safety / game over */
+
+        position_get(&b);
+        double th = DEG2RAD(a.theta);
+        double moved = dir * ((b.x - a.x) * cos(th) + (b.y - a.y) * sin(th));
+        if (moved > 0) remaining -= moved;
+        if (remaining < STRAIGHT_TOL_MM) return MOVE_OK;
+
+        uint64_t now = now_ms();
+        if (moved > BLOCK_PROGRESS_MM) blocked_since = 0;   /* real progress: start counting again */
+        if (blocked_since == 0) blocked_since = now;
+
+        if (now - blocked_since >= BLOCK_ESCAPE_MS) {
+            bool fence = near_fence(&b, 45.0);
+            LOG("move", "blocked %s for %u s by %s at x=%.0f y=%.0f - backing off %.0f mm the other way",
+                dir > 0 ? "forward" : "backward", BLOCK_ESCAPE_MS / 1000,
+                fence ? "a fence (boundary)" : "an obstacle", b.x, b.y, ESCAPE_BACKOFF_MM);
+            move_result_t e = move_straight(-dir * ESCAPE_BACKOFF_MM, max_speed);
+            if (e == MOVE_ABORT_GAMEOVER || e == MOVE_ABORT_SAFETY) return e;
+            return MOVE_BLOCKED;
+        }
+        sleep_ms(BLOCK_RETRY_PAUSE_MS);                  /* maybe it moves away (opponent); push again */
+    }
+}
+
 /* ---------------- 原地轉 ---------------- */
 
 move_result_t move_turn(double deg, int max_speed)
@@ -256,7 +313,7 @@ move_result_t move_goto(double x, double y, int speed, bool allow_reverse)
     }
     move_result_t r = move_turn(fence_safe_turn(turn), TURN_MAX_SPEED);
     if (r != MOVE_OK) return r;
-    return move_straight(dist, speed);
+    return move_straight_escape(dist, speed);
 }
 
 /* 等速前進/倒車直到卡住（撞牆）。卡住 = 成功 */

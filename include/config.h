@@ -106,14 +106,14 @@
     { STRIKER_PLANE_FORE_MM + STRIKER_HALF_DEPTH_MM,    ROBOT_LEFT_MM }, \
     { 45.0,                                             ROBOT_RIGHT_MM }
 
-/* Game pieces on OUR half (centres, from the drawing; verify with a tape measure).
- * kind: 'C' = cube, 'Y' = cylinder. The other half is mirrored about the midline and is out of reach. */
-#define OUR_OBJECTS_INIT \
-    {  600.0,  500.0, 'C' }, \
-    {  600.0,  100.0, 'C' }, \
-    { 1100.0,  100.0, 'C' }, \
-    { 1100.0,  400.0, 'Y' }, \
-    { 1100.0,  700.0, 'Y' }
+/* Game pieces on OUR half (used by the SIMULATOR ONLY to place objects; the robot finds objects with its sensor). (centres, from the drawing; verify with a tape measure).
+ * (3 cubes, then 2 cylinders.) The other half is mirrored about the midline and is out of reach. */
+#define OUR_OBJECTS_INIT_XY \
+    {  600.0,  500.0 }, \
+    {  600.0,  100.0 }, \
+    { 1100.0,  100.0 }, \
+    { 1100.0,  400.0 }, \
+    { 1100.0,  700.0 }
 
 /* ---------- 時序 ---------- */
 #define GAME_DURATION_S      180     /* 比賽 3 分鐘 */
@@ -199,5 +199,23 @@
 #define SEND_RELEASE_Y_MM     850.0          /* object centre when released before the strike (150 mm from the midline) */
 #define SEND_TARGET_Y_MM      OPP_AREA_Y_CENTER_MM   /* where the object should come to rest */
 #define PLACE_Y_MM            900.0          /* object centre when placed in the central target (our side) */
+
+/* ---------- Blocked / boundary awareness ---------- */
+#define BLOCK_ESCAPE_MS       5000    /* blocked this long (fence, object, opponent) -> back off the other way */
+#define BLOCK_PROGRESS_MM     30.0    /* moving at least this far between two stalls restarts the blocked timer */
+#define ESCAPE_BACKOFF_MM     150.0   /* how far to go the other way */
+#define BLOCK_RETRY_PAUSE_MS  200     /* pause between pushes while waiting for the blocker to clear */
+
+/* ---------- Real-time object detection (ultrasonic sweep, no fixed coordinates) ---------- */
+#define US_CONE_HALF_DEG      12.0    /* half opening angle of the ultrasonic beam (HC/LEGO sonar: roughly 12-15 deg) */
+#define SCAN_RATE_DPS         50.0    /* sweep speed; ~2 deg between two readings at 25 readings/s */
+#define SCAN_MIN_GAP_MM       70.0    /* a reading this much shorter than the fence behind it = something is there */
+#define SCAN_MAX_RANGE_MM     750.0   /* farther echoes are too close to the fence echo to trust; move and look again */
+#define SCAN_CLUSTER_MM       90.0    /* echoes closer together than this belong to the same object */
+#define SCAN_MIN_SAMPLES      2
+#define SCAN_FENCE_MARGIN_MM  40.0    /* ignore echoes this close to a fence (fence corners, noise) */
+#define SCAN_MIDLINE_MARGIN_MM 60.0   /* objects closer to the midline than this are not ours to take */
+#define SCAN_REFINE_MM        250.0   /* re-scan the object from this far in front of the claw before picking it up */
+#define SCAN_REFINE_HALF_DEG  35.0
 
 #endif
