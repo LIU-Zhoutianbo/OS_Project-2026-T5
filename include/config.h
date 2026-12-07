@@ -9,17 +9,20 @@
  *   Output A : 中型馬達  - 夾爪 (gripper)，往正方向 = 夾緊
  *   Output B : 大型馬達  - 左輪
  *   Output C : 大型馬達  - 右輪
- *   Output D : 大型馬達  - 投射臂 (launcher / catapult)，往正方向 = 揮出
+ *   Output D : 馬達      - 左側擊打臂 (side striker)：掃過 LAUNCH_ANGLE_DEG，把物體像冰球一樣打出去
  *
  *   Input 1  : 超音波感測器 - 朝正前方，量牆/障礙距離
  *   Input 2  : 陀螺儀       - 水平裝在車體中心附近
  *   Input 3  : 顏色感測器   - 朝下裝在車頭，偵測中線
- *   Input 4  : 觸碰感測器   - 裝在夾爪內側，偵測是否夾到球
+ *   Input 4  : 觸碰感測器   - 裝在車尾（後保險桿），倒車碰到牆就會按下
  *
- * ===== 座標系 =====
- *   原點在我方場地「左後角」，x 軸沿底線向右，y 軸朝向對手（中線方向）。
- *   θ 以 x 軸為 0°，逆時針為正（θ = 90° 表示車頭朝中線）。
- *   機器人位置 (x, y) 指兩輪軸心中點。
+ * ===== Coordinate system (matches the 2026 field drawing, robot #1 = lower half) =====
+ *   Origin = lower-left corner of the field, x along the SHORT fence to the right (0..1200),
+ *   y along the LONG fence toward the opponent (0..2000, midline at y = 1000).
+ *   Both starting areas touch the LEFT long fence (x = 0).
+ *   theta: 0 deg = +x, counter-clockwise positive (90 deg = facing the midline).
+ *   Robot position (x, y) = midpoint between the two drive wheels (the axle).
+ *   Robot frame: forward = fore-aft axis, LEFT is positive lateral (the striker is on the left).
  */
 #ifndef CONFIG_H
 #define CONFIG_H
@@ -46,21 +49,71 @@
 #define COUNTS_PER_REV       360.0   /* EV3 馬達 tacho 每圈 360 count */
 #define MM_PER_COUNT         (3.14159265358979323846 * WHEEL_DIAMETER_MM / COUNTS_PER_REV)
 
-#define ROBOT_FRONT_MM       110.0   /* 輪軸中心 → 車頭最前端（含張開的夾爪） */
-#define ROBOT_BACK_MM        60.0    /* 輪軸中心 → 車尾（撞牆校正用） */
-#define ROBOT_HALF_WIDTH_MM  75.0
-#define US_OFFSET_MM         80.0    /* 超音波感測器在輪軸前方多少 */
-#define COLOR_OFFSET_MM      100.0   /* 顏色感測器在輪軸前方多少 */
+/* --- measured by the team (Dec 2026) --- */
+#define CLAW_AHEAD_OF_EV3_MM  145.0  /* front claw tip is 14.5 cm in front of the EV3 front edge (claw open) */
+/* --- ESTIMATED from the photo: MEASURE with a ruler and fix --- */
+#define EV3_FRONT_AHEAD_OF_AXLE_MM 15.0   /* EV3 front edge is this far in FRONT of the wheel axle */
+#define ROBOT_BACK_MM        110.0   /* axle -> rear end incl. the rear touch bumper (MEASURE) */
+#define ROBOT_RIGHT_MM       75.0    /* axle centre line -> right side (outer face of the right wheel) */
+#define ROBOT_LEFT_MM        200.0   /* axle centre line -> left side incl. striker arm resting at home (MEASURE) */
+#define ROBOT_FRONT_MM       (EV3_FRONT_AHEAD_OF_AXLE_MM + CLAW_AHEAD_OF_EV3_MM)   /* axle -> claw tip */
+#define US_OFFSET_MM         80.0    /* ultrasonic sensor in front of the axle (MEASURE) */
+#define COLOR_OFFSET_MM      100.0   /* colour sensor in front of the axle (MEASURE) */
+#define HOLD_OBJ_AHEAD_MM    125.0   /* axle -> centre of an object held in the closed claw (MEASURE) */
+#define CLAW_HALF_WIDTH_MM   70.0    /* half of the width of the OPEN claw (MEASURE) */
+#define STRIKER_HALF_DEPTH_MM 30.0   /* half of the fore-aft depth of the striker assembly on the left */
 
-/* ---------- 場地 (mm)：TODO 依規則量測 ---------- */
-#define FIELD_WIDTH_MM       1200.0
-#define FIELD_LENGTH_MM      2400.0  /* 兩個半場合計 */
+/* ---------- Field (mm), from the 2026 field drawing ---------- */
+#define FIELD_WIDTH_MM       1200.0  /* 1 m 20 */
+#define FIELD_LENGTH_MM      2000.0  /* 2 m, both halves */
 #define MIDLINE_Y_MM         (FIELD_LENGTH_MM / 2.0)
 
-/* 開賽起始位置（車尾貼底線、置中、朝中線） */
-#define START_X_MM           (FIELD_WIDTH_MM / 2.0)
-#define START_Y_MM           (ROBOT_BACK_MM)
+#define CENTER_TARGET_X_MM        (FIELD_WIDTH_MM / 2.0)   /* central target: circle on the midline */
+#define CENTER_TARGET_Y_MM        MIDLINE_Y_MM
+#define CENTER_TARGET_DIAM_MM     300.0
+
+/* Starting areas: 300 x 300 mm, touching the LEFT long fence.
+ * The drawing says "40 cm from the shorter fence" in the text but the dimension arrow says "35 cm".
+ * MEASURE the real field and set this one number (distance from the short fence to the nearest edge
+ * of OUR starting area). The opponent area is the mirror image (see OPP_AREA_*). */
+#define START_AREA_SIZE_MM   300.0
+#define START_AREA_X_MIN_MM  0.0
+#define START_AREA_Y_MIN_MM  350.0
+#define OPP_AREA_Y_CENTER_MM (FIELD_LENGTH_MM - START_AREA_Y_MIN_MM - START_AREA_SIZE_MM / 2.0)
+#define OPP_AREA_X_CENTER_MM (START_AREA_X_MIN_MM + START_AREA_SIZE_MM / 2.0)
+
+/* Game pieces: cube 50 x 50 x 48 mm, cylinder diameter 50 x 49 mm */
+#define OBJ_SIZE_MM          50.0
+#define OBJ_HALF_MM          25.0
+
+/* Start pose: robot centred inside our starting area, facing the midline.
+ * (x, y) is the axle; the footprint is [x-LEFT, x+RIGHT] x [y-BACK, y+FRONT] when facing north. */
 #define START_THETA_DEG      90.0
+#define START_X_MM           (START_AREA_X_MIN_MM + START_AREA_SIZE_MM / 2.0 + (ROBOT_LEFT_MM - ROBOT_RIGHT_MM) / 2.0)
+#define START_Y_MM           (START_AREA_Y_MIN_MM + START_AREA_SIZE_MM / 2.0 + (ROBOT_BACK_MM - ROBOT_FRONT_MM) / 2.0)
+
+/* Robot outline in the robot frame {fore, left} in mm: claw, body, and the striker "wing" on the left.
+ * The robot is T-shaped: the striker sticks out ~20 cm on the left, only around STRIKER_PLANE_FORE_MM.
+ * Used for the fence check when turning, for the midline guard and by the simulator. Vertices only:
+ * the field is convex, so a polygon is inside when all its vertices are. */
+#define ROBOT_OUTLINE_INIT \
+    { ROBOT_FRONT_MM,                                   CLAW_HALF_WIDTH_MM }, \
+    { ROBOT_FRONT_MM,                                  -CLAW_HALF_WIDTH_MM }, \
+    { 45.0,                                            -ROBOT_RIGHT_MM }, \
+    { -ROBOT_BACK_MM,                                  -ROBOT_RIGHT_MM }, \
+    { -ROBOT_BACK_MM,                                   ROBOT_RIGHT_MM }, \
+    { STRIKER_PLANE_FORE_MM - STRIKER_HALF_DEPTH_MM,    ROBOT_LEFT_MM }, \
+    { STRIKER_PLANE_FORE_MM + STRIKER_HALF_DEPTH_MM,    ROBOT_LEFT_MM }, \
+    { 45.0,                                             ROBOT_RIGHT_MM }
+
+/* Game pieces on OUR half (centres, from the drawing; verify with a tape measure).
+ * kind: 'C' = cube, 'Y' = cylinder. The other half is mirrored about the midline and is out of reach. */
+#define OUR_OBJECTS_INIT \
+    {  600.0,  500.0, 'C' }, \
+    {  600.0,  100.0, 'C' }, \
+    { 1100.0,  100.0, 'C' }, \
+    { 1100.0,  400.0, 'Y' }, \
+    { 1100.0,  700.0, 'Y' }
 
 /* ---------- 時序 ---------- */
 #define GAME_DURATION_S      180     /* 比賽 3 分鐘 */
@@ -85,6 +138,7 @@
 
 /* 航向融合：dθ = w * dθ_gyro + (1-w) * dθ_encoder（無陀螺儀時自動退回純編碼器） */
 #define GYRO_WEIGHT          0.98
+#define GYRO_BIAS_MS         4000    /* 開機時靜止量測陀螺儀零偏的時間（車必須完全不動） */
 
 /* ---------- 位置校正 ---------- */
 #define US_MIN_VALID_MM      40
@@ -97,6 +151,7 @@
 #define MIDLINE_STOP_MM      40.0    /* 車體任一點離中線小於此值 → 強制停車後退 */
 #define MIDLINE_BACKOFF_MM   100.0
 #define BACKOFF_SPEED        300
+#define FRONT_STOP_MM        100.0   /* 前進時超音波讀數小於此值就停（需 > US_MIN_VALID_MM） */
 #define USE_COLOR_MIDLINE    1       /* 用顏色感測器做第二道防線 */
 #define MIDLINE_COLOR        1       /* COL-COLOR: 0無 1黑 2藍 3綠 4黃 5紅 6白 7棕 */
 #define COLOR_PLAUSIBLE_MM   300.0   /* 里程計顯示離中線這麼近才相信顏色判斷，避免誤判場上其他黑線 */
@@ -106,9 +161,43 @@
 #define GRIP_CLOSE_DEG       160     /* 從全開到全閉的角度 */
 #define GRIP_BALL_MARGIN_DEG 25      /* 沒觸碰感測器時：比全閉少這麼多就算夾到球 */
 
-/* ---------- 投射臂 ---------- */
-#define LAUNCH_ANGLE_DEG     170     /* 揮出角度 */
-#define LAUNCH_RETURN_SPEED  200
-#define LAUNCH_HOME_SPEED    150
+/* ---------- Side striker (left side, swings in a vertical plane like a hockey stick) ----------
+ * Geometry measured by the team: arm 9 cm, pivot 8.5 cm to the LEFT of the EV3 left edge,
+ * pivot 8 cm BEHIND the EV3 front edge, strike height 2.5 cm, mechanical stop at 30 deg above
+ * horizontal (= home, position 0), sweep 90 deg. */
+#define STRIKER_ARM_MM            90.0
+#define EV3_HALF_WIDTH_MM         36.0    /* EV3 brick is 72 mm wide */
+#define STRIKER_PIVOT_LEFT_MM     (EV3_HALF_WIDTH_MM + 85.0)   /* centre line -> pivot, lateral */
+#define STRIKER_PLANE_FORE_MM     (EV3_FRONT_AHEAD_OF_AXLE_MM - 80.0)   /* axle -> strike plane (negative = BEHIND the axle) */
+/* Lateral distance from the robot centre line to the striking face at the moment it touches the object
+ * (arm horizontal at contact = pivot + arm length). MEASURE: this decides how far the robot stands from
+ * the object. */
+#define STRIKER_CONTACT_LEFT_MM   (STRIKER_PIVOT_LEFT_MM + STRIKER_ARM_MM)
+
+#define LAUNCH_ANGLE_DEG          90      /* total sweep from the home block */
+#define LAUNCH_BRAKE_LEAD_DEG     12      /* start braking this many deg before the end (tune: arm must not slam) */
+#define LAUNCH_MIN_POWER_PCT      20
+#define LAUNCH_HOME_DUTY_PCT      25      /* gentle duty while searching for the home block */
+#define LAUNCH_HOME_MAX_TRAVEL_DEG 140    /* give up homing if the arm moved this far without stalling */
+#define LAUNCH_HOME_HOLD_DEG      3       /* park this far from the block and HOLD (gravity pulls the arm down) */
+#define LAUNCH_RETURN_SPEED       120     /* slow return so the arm does not drag or bump the object */
+#define LAUNCH_STRIKE_TIMEOUT_MS  700
+
+/* Slide distance vs power. {power %, measured slide distance of the object in mm}, ascending.
+ * THESE ARE PLACEHOLDERS (d = 1000 * (p/100)^2). Replace with measurements: shoot each power 5 times,
+ * average the distance the object slides, type the numbers here. */
+#define LAUNCH_CAL_INIT \
+    {  40,  160.0 }, \
+    {  60,  360.0 }, \
+    {  80,  640.0 }, \
+    { 100, 1000.0 }
+
+/* ---------- Strategy geometry ---------- */
+/* Column used when sending north. It must be inside the opponent's starting area (x 0..300 mm) but the
+ * robot has to turn at this x with the striker (about 210 mm from the axle) next to the left fence. */
+#define SEND_COLUMN_X_MM      225.0
+#define SEND_RELEASE_Y_MM     850.0          /* object centre when released before the strike (150 mm from the midline) */
+#define SEND_TARGET_Y_MM      OPP_AREA_Y_CENTER_MM   /* where the object should come to rest */
+#define PLACE_Y_MM            900.0          /* object centre when placed in the central target (our side) */
 
 #endif

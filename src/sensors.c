@@ -8,6 +8,11 @@
 static pthread_t th;
 static bool      started;
 
+/* Gyro zero offset (raw sensor units, deg/s), measured at start-up while the robot is still.
+ * Like taring a scale: without it a stationary robot "turns" a couple of degrees per second. */
+static double   gyro_bias_dps;
+static uint64_t gyro_bias_t0;
+
 static void *sensor_thread(void *arg)
 {
     (void)arg;
@@ -27,7 +32,7 @@ static void *sensor_thread(void *arg)
 
         s.gyro_ok = hal_sensor_present(SENSOR_GYRO) && hal_gyro_read(&v) == 0;
         if (s.gyro_ok) {
-            s.gyro_deg = GYRO_DIR * (double)v;
+            s.gyro_deg = GYRO_DIR * ((double)v - gyro_bias_dps * (double)(s.t_ms - gyro_bias_t0) / 1000.0);
             if (prev_t) {
                 double dt = (s.t_ms - prev_t) / 1000.0;
                 if (dt > 0) {
@@ -60,23 +65,38 @@ static void *sensor_thread(void *arg)
     return NULL;
 }
 
-/* 陀螺儀靜止時讀值應該不變；若 1 秒內漂移超過 1°，重新校正（最多 3 次） */
+/* Gyro start-up: re-zero up to 3 times until it stops moving, then measure the remaining
+ * zero offset over GYRO_BIAS_MS and subtract it later. The robot must stay perfectly still. */
 static void calibrate_gyro(void)
 {
+    gyro_bias_dps = 0;
+    gyro_bias_t0 = now_ms();
     if (!hal_sensor_present(SENSOR_GYRO)) {
         LOG("sensors", "no gyro: heading will use encoders only");
         return;
     }
-    for (int i = 0; i < 3; i++) {
+    bool settled = false;
+    for (int i = 0; i < 3 && !settled; i++) {
         hal_gyro_recalibrate();
         int a, b;
         hal_gyro_read(&a);
         sleep_ms(1000);
         hal_gyro_read(&b);
         LOG("sensors", "gyro drift check #%d: %d deg/s", i + 1, b - a);
-        if (abs(b - a) <= 1) return;
+        if (abs(b - a) <= 1) settled = true;
     }
-    LOG("sensors", "WARNING: gyro still drifting — keep robot still at power-up");
+    if (!settled)
+        LOG("sensors", "WARNING: gyro still drifting - keep robot still at power-up");
+
+    int a, b;
+    if (hal_gyro_read(&a) != 0) return;
+    uint64_t t0 = now_ms();
+    sleep_ms(GYRO_BIAS_MS);
+    if (hal_gyro_read(&b) != 0) return;
+    uint64_t t1 = now_ms();
+    gyro_bias_dps = (double)(b - a) / ((double)(t1 - t0) / 1000.0);
+    gyro_bias_t0 = t1;
+    LOG("sensors", "gyro bias %.2f deg/s over %d ms (subtracted from now on)", gyro_bias_dps, (int)(t1 - t0));
 }
 
 int sensors_start(void)

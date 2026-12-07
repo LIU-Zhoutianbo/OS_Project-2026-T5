@@ -1,16 +1,24 @@
 /*
- * launcher.h — 投射臂（大型馬達 Output D）
+ * launcher.h — side striker (motor on Output D, mounted on the robot's LEFT side)
  *
- * 預設機構：夾爪把球夾在投射臂的「杓子」上方，張開夾爪後球落在杓子裡，
- * 投射臂以最高速揮出 LAUNCH_ANGLE_DEG 後煞車，球被甩出去，再慢速回到原位。
- * 0 = 收回的原位（開機時往後轉到卡住來校正）。
+ * The arm rests against a mechanical block 30 deg above horizontal (= home, position 0) and sweeps
+ * LAUNCH_ANGLE_DEG toward the ground. It hits a game piece at ~2.5 cm height so that the piece slides
+ * away like an ice-hockey puck. All that matters is the speed of the arm when it touches the piece:
+ *
+ *   - the sweep is driven OPEN LOOP at the requested duty (no speed controller ramp = fastest start);
+ *   - the brake is applied LAUNCH_BRAKE_LEAD_DEG before the end of the sweep (the piece has already
+ *     been hit by then), then the arm returns slowly to the home block and is held there.
+ *
+ * Positive motor direction = sweeping out (LAUNCHER_DIR in config.h fixes the sign).
  */
 #ifndef LAUNCHER_H
 #define LAUNCHER_H
 
-int launcher_init(void);
-int launcher_fire(int power_pct);    /* 只做揮臂 + 收回 */
-int launcher_reload(void);           /* 收回原位 */
-int launcher_shoot(int power_pct);   /* 完整流程：張開夾爪 → 等球落定 → 發射 → 收回 */
+int    launcher_init(void);                    /* find the home block gently, position 0, hold; 0 = OK */
+int    launcher_strike(int power_pct);         /* sweep + brake + slow return; 0 = OK */
+int    launcher_reload(void);                  /* slow return to home (called by launcher_strike) */
+double launcher_last_peak_dps(void);           /* peak arm speed of the last strike, deg/s */
+double launcher_tip_speed_mps(double peak_dps);/* arm tip speed for a given angular speed */
+int    launcher_power_for_distance(double mm); /* power % that makes the piece slide about mm (LAUNCH_CAL_INIT table) */
 
 #endif

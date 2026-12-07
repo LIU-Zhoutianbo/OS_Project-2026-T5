@@ -38,7 +38,10 @@ move_result_t move_straight(double mm, int max_speed);          /* mm < 0 倒車
 move_result_t move_turn(double deg, int max_speed);             /* 正 = 逆時針（左轉） */
 move_result_t move_turn_to(double abs_deg, int max_speed);      /* 轉到場地絕對角度 */
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse);
-move_result_t move_until_stall(int speed, unsigned timeout_ms, double max_mm);  /* 撞牆用，卡住 = MOVE_OK */
+move_result_t move_until_stall(int speed, unsigned timeout_ms, double max_mm);  /* 撞牆用，卡住 = MOVE_OK；倒車時車尾觸碰按下 = MOVE_OK */
+
+/* 前方防撞（超音波）。預設開啟；靠近要夾的物體前請關掉，夾完再開 */
+void move_set_front_guard(bool on);
 
 /* safety 專用 */
 void drive_override_begin(void);

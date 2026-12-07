@@ -53,20 +53,20 @@ int gripper_close(void)
     return rc;
 }
 
+/* The touch sensor is now the REAR bumper, so it says nothing about the gripper.
+ * An object is held when the gripper stopped early (blocked by the object)
+ * instead of reaching the fully closed angle. */
 bool gripper_has_ball(void)
 {
-    sensor_snapshot_t s;
-    state_get_sensors(&s);
-    if (s.touch_ok) return s.touch;
     int p = 0;
-    hal_motor_get_pos(MOTOR_GRIPPER, &p);
+    if (hal_motor_get_pos(MOTOR_GRIPPER, &p) != 0) return false;
     return closed && p < GRIP_CLOSE_DEG - GRIP_BALL_MARGIN_DEG;
 }
 
 int gripper_grab(void)
 {
     if (gripper_close() != 0) return -1;
-    sleep_ms(50);   /* 等 sensor thread 更新觸碰感測器 */
+    sleep_ms(50);   /* let the gripper position settle */
     if (gripper_has_ball()) { LOG("gripper", "ball grabbed"); return 0; }
     LOG("gripper", "missed, reopening");
     gripper_open();

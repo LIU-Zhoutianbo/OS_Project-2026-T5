@@ -139,9 +139,10 @@ int position_align_wall(wall_t w)
     position_get(&p);
     LOG("position", "wall align done -> x=%.1f y=%.1f th=%.1f", p.x, p.y, p.theta);
 
-    /* 離開牆面：原地轉時車尾角落的旋轉半徑 = sqrt(BACK² + HALF_WIDTH²)，要離牆比這大才轉得動 */
-    double clear = sqrt(ROBOT_BACK_MM * ROBOT_BACK_MM + ROBOT_HALF_WIDTH_MM * ROBOT_HALF_WIDTH_MM)
-                   - ROBOT_BACK_MM + 20.0;
+    /* Leave the wall: when turning in place the rear corner sweeps a circle of radius
+     * sqrt(BACK^2 + side^2). The striker side is wide (ROBOT_LEFT_MM), so use the wider side. */
+    double side = fmax(ROBOT_LEFT_MM, ROBOT_RIGHT_MM);
+    double clear = sqrt(ROBOT_BACK_MM * ROBOT_BACK_MM + side * side) - ROBOT_BACK_MM + 20.0;
     move_straight(clear, 200);
     return 0;
 }

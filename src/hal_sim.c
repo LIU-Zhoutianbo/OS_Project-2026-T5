@@ -13,6 +13,7 @@
 #include "config.h"
 #include "common.h"
 #include "robot_state.h"
+#include "outline.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -43,15 +44,13 @@ bool hal_motor_present(motor_id_t m)   { return m < MOTOR_COUNT; }
 bool hal_sensor_present(sensor_id_t s) { return s < SENSOR_COUNT; }
 int  hal_motor_max_speed(motor_id_t m) { (void)m; return (int)SIM_MAX_SPEED; }
 
-/* 車體四角的最大穿牆量（> 0 表示撞牆） */
+/* Largest fence penetration of any outline vertex (> 0 means touching a fence) */
 static double penetration(double x, double y, double th)
 {
-    const double lx[4] = { ROBOT_FRONT_MM, ROBOT_FRONT_MM, -ROBOT_BACK_MM, -ROBOT_BACK_MM };
-    const double ly[4] = { ROBOT_HALF_WIDTH_MM, -ROBOT_HALF_WIDTH_MM, ROBOT_HALF_WIDTH_MM, -ROBOT_HALF_WIDTH_MM };
     double c = cos(th), s = sin(th), worst = 0;
-    for (int i = 0; i < 4; i++) {
-        double wx = x + lx[i] * c - ly[i] * s;
-        double wy = y + lx[i] * s + ly[i] * c;
+    for (int i = 0; i < ROBOT_OUTLINE_N; i++) {
+        double wx = x + ROBOT_OUTLINE[i][0] * c - ROBOT_OUTLINE[i][1] * s;
+        double wy = y + ROBOT_OUTLINE[i][0] * s + ROBOT_OUTLINE[i][1] * c;
         worst = fmax(worst, fmax(-wx, wx - FIELD_WIDTH_MM));
         worst = fmax(worst, fmax(-wy, wy - FIELD_LENGTH_MM));
     }
@@ -122,9 +121,10 @@ int hal_init(void)
     mot[MOTOR_GRIPPER].pos = 0;
     mot[MOTOR_GRIPPER].lo = -40;
     mot[MOTOR_GRIPPER].hi = -40 + GRIP_CLOSE_DEG * 0.8;
+    /* striker: block (home) at -20 relative to the start reading, travel a bit past the sweep end */
     mot[MOTOR_LAUNCHER].pos = 10;
     mot[MOTOR_LAUNCHER].lo = -20;
-    mot[MOTOR_LAUNCHER].hi = -20 + LAUNCH_ANGLE_DEG + 30;
+    mot[MOTOR_LAUNCHER].hi = -20 + LAUNCH_ANGLE_DEG + 40;
     tx = START_X_MM; ty = START_Y_MM; tth = DEG2RAD(START_THETA_DEG);
     srand(1234);
     sim_run = true;
@@ -149,6 +149,16 @@ int hal_motor_run_forever(motor_id_t m, int speed)
     pthread_mutex_lock(&sim_lock);
     mot[m].mode = MODE_FOREVER;
     mot[m].speed_sp = clampd(speed, -SIM_MAX_SPEED, SIM_MAX_SPEED);
+    pthread_mutex_unlock(&sim_lock);
+    return 0;
+}
+
+int hal_motor_run_direct(motor_id_t m, int duty_pct)
+{
+    if (m >= MOTOR_COUNT || game_is_over()) return -1;
+    pthread_mutex_lock(&sim_lock);
+    mot[m].mode = MODE_FOREVER;
+    mot[m].speed_sp = clampd(duty_pct, -100, 100) / 100.0 * SIM_MAX_SPEED;
     pthread_mutex_unlock(&sim_lock);
     return 0;
 }
@@ -244,10 +254,12 @@ int hal_color_read(int *color)
     return 0;
 }
 
+/* The touch sensor is the rear bumper: pressed when the rear-centre point touches a fence */
 int hal_touch_read(bool *pressed)
 {
     pthread_mutex_lock(&sim_lock);
-    *pressed = mot[MOTOR_GRIPPER].pos >= mot[MOTOR_GRIPPER].hi - 5;
+    double rx = tx - ROBOT_BACK_MM * cos(tth), ry = ty - ROBOT_BACK_MM * sin(tth);
     pthread_mutex_unlock(&sim_lock);
+    *pressed = rx <= 3.0 || rx >= FIELD_WIDTH_MM - 3.0 || ry <= 3.0 || ry >= FIELD_LENGTH_MM - 3.0;
     return 0;
 }

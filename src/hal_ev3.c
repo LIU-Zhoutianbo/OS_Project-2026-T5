@@ -90,6 +90,19 @@ int hal_motor_run_forever(motor_id_t m, int speed)
     return 0;
 }
 
+/* Open-loop duty cycle: the motor gets the full requested power immediately instead of ramping through
+ * the speed controller. Used for the striker, where we want the highest possible speed in a short sweep. */
+int hal_motor_run_direct(motor_id_t m, int duty_pct)
+{
+    if (!hal_motor_present(m) || game_is_over()) return -1;
+    duty_pct = clampi(duty_pct * mdir[m], -100, 100);
+    pthread_mutex_lock(&hal_lock);
+    set_tacho_duty_cycle_sp(msn[m], duty_pct);
+    set_tacho_command_inx(msn[m], TACHO_RUN_DIRECT);
+    pthread_mutex_unlock(&hal_lock);
+    return 0;
+}
+
 int hal_motor_run_to_abs(motor_id_t m, int pos, int speed, stop_mode_t end)
 {
     if (!hal_motor_present(m) || game_is_over()) return -1;

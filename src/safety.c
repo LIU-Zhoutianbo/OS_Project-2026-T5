@@ -1,4 +1,5 @@
 #include "safety.h"
+#include "outline.h"
 #include "movement.h"
 #include "position.h"
 #include "robot_state.h"
@@ -16,13 +17,12 @@ static bool        mid_started;
 static bool        mid_enabled;
 static atomic_int  violations;
 
-/* 車體四角中 y 最大的值（最靠近中線的點） */
+/* Largest y of any outline vertex = the point closest to the midline */
 static double footprint_max_y(const pose_t *p)
 {
-    const double lx[4] = { ROBOT_FRONT_MM, ROBOT_FRONT_MM, -ROBOT_BACK_MM, -ROBOT_BACK_MM };
-    const double ly[4] = { ROBOT_HALF_WIDTH_MM, -ROBOT_HALF_WIDTH_MM, ROBOT_HALF_WIDTH_MM, -ROBOT_HALF_WIDTH_MM };
     double c = cos(DEG2RAD(p->theta)), s = sin(DEG2RAD(p->theta)), m = -1e9;
-    for (int i = 0; i < 4; i++) m = fmax(m, p->y + lx[i] * s + ly[i] * c);
+    for (int i = 0; i < ROBOT_OUTLINE_N; i++)
+        m = fmax(m, p->y + ROBOT_OUTLINE[i][0] * s + ROBOT_OUTLINE[i][1] * c);
     return m;
 }
 
