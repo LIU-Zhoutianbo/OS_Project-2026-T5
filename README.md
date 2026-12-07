@@ -166,6 +166,20 @@ send [pct] sendobj [pct] midline timer run`. In the simulator the objects are pl
 (30-40 mm) relative to the drawing, so the robot has to find them. In the simulator the right wheel is 1.5 % larger than the left and the
 gyro drifts on purpose; `send` needs an object in the claw and reports "nothing close in front" otherwise.
 
+## 6b. Running the whole game automatically
+
+`./build.sh run` (or `./robot run` on the brick) is fully autonomous: it aligns against the fences, then repeats
+*find the nearest object with the sonar → first one into the centre, the others hit towards the opponent's
+start area → next*, and when less than `CYCLE_MIN_MS` (40 s) is left it **drives back to the start pose** and
+stops. The midline guard stays on the whole time. Starting without a keyboard:
+
+```bash
+./robot -d 10 run      # 10 s countdown, then it plays alone (hands off the robot)
+```
+If `run` is started without a terminal (for example from the brick's file browser) it uses a 10 s countdown
+automatically. `home` drives back to the start pose at any time. Put the robot in its starting area, facing the
+midline, rear against the fence, **before** the countdown ends: the gyro is calibrated at the start and must be still.
+
 ## 7. Tuning order on the real robot
 
 1. `./build.sh sensors`: check every `*_DIR`. Tacho counts must increase when the wheels roll forward and the

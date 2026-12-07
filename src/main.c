@@ -46,7 +46,8 @@ static void print_pose(const char *label)
 /* There is NO list of object coordinates here: objects are found with the ultrasonic sensor (objects.c). */
 #define SLOW_SPEED       350            /* count/s while the claw is around an object */
 #define STANDOFF_MM      120.0          /* stop this far before the claw position and range the object */
-#define CYCLE_MIN_MS     25000          /* do not start a new object with less time than this */
+#define CYCLE_MIN_MS     40000          /* do not start a new object with less time than this (a cycle takes ~25-30 s) */
+#define HOME_MIN_MS      8000           /* if less time is left, drive home anyway but do not expect to make it */
 
 /* median of 5 ultrasonic readings (mm) or -1 */
 static double us_median(void)
@@ -235,6 +236,26 @@ static void align_start(void)
     print_pose("after align");
 }
 
+/* Drive back to the start pose (centre of our starting area, facing the midline). Used when no time is left
+ * for another object, or when nothing more can be done. Never crosses the midline: it only goes home. */
+static int return_home(void)
+{
+    LOG("main", "going home, %d s left", game_time_left_ms() / 1000);
+    gripper_open();
+    move_set_front_guard(true);
+    for (int attempt = 0; attempt < 2 && !game_is_over() && system_running(); attempt++) {
+        move_result_t r = move_goto(START_X_MM, START_Y_MM, DRIVE_MAX_SPEED, false);
+        if (r == MOVE_OK) {
+            move_turn_to(START_THETA_DEG, TURN_MAX_SPEED);
+            print_pose("home");
+            return 0;
+        }
+        LOG("main", "home: goto -> %s%s", move_result_str(r), attempt == 0 ? ", trying once more" : "");
+        if (r == MOVE_ABORT_GAMEOVER) break;
+    }
+    return -1;
+}
+
 /* Game: find the nearest object with the sonar, first one into the central target, every other one sent
  * to the opponent's start area. No stored coordinates: positions are measured every time. */
 static void strategy_run(void)
@@ -259,6 +280,7 @@ static void strategy_run(void)
         move_set_front_guard(true);
         print_pose("cycle done");
     }
+    return_home();
 }
 
 static void usage(const char *prog)
@@ -267,7 +289,9 @@ static void usage(const char *prog)
            "  -t sec   game duration (default %d)\n"
            "  -n       disable midline safety (bench tests only!)\n"
            "  -y       don't wait for ENTER before starting\n"
+           "  -d sec   start after a countdown of sec seconds (no keyboard needed; default 10 s when there is no terminal)\n"
            "commands:\n"
+           "  home             drive back to the start pose\n"
            "  run              full game (default)\n"
            "  sensors          print sensor values for 5 s\n"
            "  straight <mm>    drive straight (negative = backward)\n"
@@ -294,11 +318,13 @@ int main(int argc, char **argv)
     int duration = GAME_DURATION_S;
     bool midline = true, wait_enter = true;
     int opt;
-    while ((opt = getopt(argc, argv, "t:nyh")) != -1) {
+    int start_delay = 0;
+    while ((opt = getopt(argc, argv, "t:nyd:h")) != -1) {
         switch (opt) {
         case 't': duration = atoi(optarg); break;
         case 'n': midline = false; break;
         case 'y': wait_enter = false; break;
+        case 'd': start_delay = atoi(optarg); wait_enter = false; break;
         default: usage(argv[0]); return 1;
         }
     }
@@ -326,9 +352,14 @@ int main(int argc, char **argv)
     if (need_grip) gripper_init();
     if (need_launch) launcher_init();
 
-    if (wait_enter && !strcmp(cmd, "run")) {
-        printf(">>> press ENTER to start the game <<<\n");
-        getchar();
+    if (!strcmp(cmd, "run")) {
+        if (start_delay <= 0 && wait_enter && !isatty(STDIN_FILENO)) start_delay = 10;   /* started from the brick menu */
+        if (start_delay > 0) {
+            for (int i = start_delay; i > 0 && system_running(); i--) { LOG("main", "starting in %d s - hands off the robot", i); sleep_ms(1000); }
+        } else if (wait_enter) {
+            printf(">>> press ENTER to start the game <<<\n");
+            getchar();
+        }
     }
     safety_start(midline);
     game_timer_start(duration);
@@ -374,6 +405,9 @@ int main(int argc, char **argv)
         int rc = pickup_in_front(-1);
         LOG("main", "pickup -> %s", rc == 0 ? "OK, holding the object" : "FAILED");
         sleep_ms(2000);
+    } else if (!strcmp(cmd, "home")) {
+        int rc = return_home();
+        LOG("main", "home -> %s", rc == 0 ? "OK" : "FAILED");
     } else if (!strcmp(cmd, "scan")) {
         detected_obj_t objs[8];
         int n = objects_scan(true, 0, objs, 8);
