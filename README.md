@@ -1,24 +1,47 @@
-# OS Robot: Stage 2 Software Base Modules
+# OS Robot "Curling" — Group 5 (EURECOM OS, Fall 2026)
 
-## 1. Default Hardware Configuration (all parameters are in `include/config.h`)
+EV3 + ev3dev + [ev3dev-c](https://github.com/in4lio/ev3dev-c), written in C with POSIX threads.
+The robot pushes game objects (cube 5×5×4.8 cm, cylinder Ø5×4.9 cm) with its front claw to the middle of the
+field and then **strikes them with a side-mounted arm so that they slide like a hockey puck** into the
+opponent's starting area. All tunable values are in `include/config.h`.
+
+> **AI assistance:** parts of the code (field/striker update, strategy helpers, fence-aware turning, simulator
+> changes, this README) were written with the help of Claude (Anthropic), then reviewed and tested by the team.
+> Hardware behaviour is only confirmed for what is listed under "Status" below.
+
+## 1. Hardware
 
 | Port | Device | Purpose |
 |---|---|---|
-| Out A | Medium motor | Gripper (positive rotation = close) |
+| Out A | Medium motor | Front claw (positive rotation = close) |
 | Out B / C | Large motor ×2 | Left / right wheel (differential drive, rear caster ball) |
-| Out D | Large motor | Launcher arm (catapult, positive rotation = swing out) |
-| In 1 | Ultrasonic | Facing forward, measures wall distance for position correction |
-| In 2 | Gyro | Mounted flat near the center of the chassis |
-| In 3 | Color sensor | Facing down at the front, detects the midline |
-| In 4 | Touch sensor | Inside the gripper, detects whether a ball is held |
+| Out D | Motor | **Striker arm on the robot's LEFT side** (see below) |
+| In 1 | Ultrasonic | Facing forward: wall distance, object distance, front stop guard |
+| In 2 | Gyro | Mounted flat near the centre of the chassis |
+| In 3 | Colour sensor | Facing down at the front, detects the midline |
+| In 4 | Touch sensor | **Rear bumper**, detects the back touching a fence while reversing |
 
-Software environment: EV3 + ev3dev + [ev3dev-c](https://github.com/in4lio/ev3dev-c), wheel diameter 56 mm.
+Striker geometry (top view, measured by the team): arm 9 cm; pivot 8.5 cm left of the EV3 left edge; strike
+plane 8 cm behind the EV3 front edge; claw tip 14.5 cm ahead of the EV3 front edge; strike height 2.5 cm.
+A mechanical stop holds the arm 30° above horizontal (= home / zero), and it sweeps 90° horizontally.
+Values that are only estimates are marked `MEASURE` in `config.h`.
 
-**Coordinate system**: the origin is our back-left corner, x runs along the baseline to the right, and y points toward the midline. θ is counter-clockwise positive; 90° means the robot faces the midline.
+Software: wheel diameter 56 mm; wheels' axle midpoint is the robot position.
 
-> Once the mechanics are built, measure and update the values marked TODO in `config.h`: field dimensions, `AXLE_TRACK_MM`, `ROBOT_FRONT/BACK_MM`, sensor positions, and each motor's `*_DIR`.
+## 2. Field and coordinates
 
-## 2. Thread Architecture
+Field 2.0 m × 1.2 m, midline at y = 1000 mm, central target Ø30 cm, starting areas 30×30 cm touching the
+long fence (field drawing of the course). We start in the **starting area for Robot 1**.
+
+- Origin: lower-left corner of the field, x to the right (0..1200), y toward the opponent (0..2000).
+- θ is counter-clockwise positive; 0° = +x, 90° = facing the midline.
+- Start pose: `START_X_MM`, `START_Y_MM`, θ = 90° (computed from the starting-area macros).
+- Our objects: `OUR_OBJECTS_INIT` (3 cylinders and 2 cubes, positions read from the drawing; replace with
+  measured values).
+- **Open point:** the drawing says 40 cm in the text but the arrow shows 35 cm from the short fence to the
+  opponent's starting area; `START_AREA_Y_MIN_MM` is currently 350 mm. Re-measure on the real field.
+
+## 3. Thread architecture
 
 ```
             ┌────────────┐ 100Hz  snapshot (mutex)  ┌────────────┐
@@ -34,61 +57,117 @@ Software environment: EV3 + ev3dev + [ev3dev-c](https://github.com/in4lio/ev3dev
             └────────────┘
 ```
 
-Design points relevant to the OS course:
+- **Single writer**: only the sensors thread reads the hardware; others read the snapshot.
+- **Producer / consumer**: the position thread blocks on `pthread_cond_timedwait`.
+- **Motor arbitration**: safety sets an atomic flag, then takes `drive_lock`; `drive_set()` re-checks the flag
+  after acquiring the lock, so movement cannot turn the motors back on after safety stopped them.
+- **Periodic threads** use `clock_nanosleep(TIMER_ABSTIME)`; `SCHED_FIFO` priorities with fallback.
+- **Double-safe shutdown**: atomic `game_over` flag plus the HAL rejecting all run commands.
+- The 180 s timer starts after ENTER in `run`, not at program start.
+- Earlier versions of the test scenarios were run under ThreadSanitizer with 0 reported races; re-run after
+  the striker/strategy changes if time allows.
 
-- **Single writer**: only the sensors thread reads the hardware; other threads read the snapshot, so no two threads access sysfs at the same time.
-- **Producer / consumer**: the position thread blocks on `pthread_cond_timedwait` waiting for new data instead of busy-waiting.
-- **Motor arbitration**: safety sets an atomic flag first, then takes `drive_lock`. `drive_set()` re-checks the flag after acquiring the lock, so there is no race where "safety just stopped the motors and movement turns them back on".
-- **Periodic threads**: use `clock_nanosleep(TIMER_ABSTIME)`, so the period does not accumulate drift.
-- **Real-time scheduling**: tries to set `SCHED_FIFO` priorities (safety > timer > sensors > position). Without root permission it falls back to the default scheduler.
-- **Double-safe shutdown**: when time is up, the atomic `game_over` flag takes effect, and the HAL also directly rejects all run commands.
-- All test scenarios were run under **ThreadSanitizer** with 0 data races reported.
+## 4. Key behaviours
 
-## 3. Files and Suggested Task Split (4 people)
+**Midline safety.** A wheel over the midline is a penalty. The guard is deliberately conservative: it uses the
+whole robot outline (`ROBOT_OUTLINE_INIT`, a T shape because of the left striker), not only the wheels. The
+colour sensor acts as a second line of defence.
+
+**Front / rear protection.** Driving forward stops when the ultrasonic reads below `FRONT_STOP_MM`
+(disable with `move_set_front_guard(false)` when approaching an object on purpose). Reversing stops on the
+rear touch bumper.
+
+**Fence-aware turning.** The robot sticks out ~20 cm on the left, so turning in place near a fence could swing
+a corner through it. `move_turn_to()` / `move_goto()` simulate the swept outline and take the other way round
+(e.g. 252° instead of −108°) if the short way would hit a fence.
+
+**Striker (`launcher.c`).**
+- Open-loop `RUN_DIRECT` duty (fastest acceleration) instead of a speed-regulated move; it brakes
+  `LAUNCH_BRAKE_LEAD_DEG` before the end of the sweep.
+- Slow return and HOLD at home (gravity pulls the arm away from the 30° block).
+- Gentle low-duty homing with a travel limit, so a wrong `LAUNCHER_DIR` does not smash the arm.
+- Logs the peak arm speed and the tip speed of every strike.
+- `LAUNCH_CAL_INIT` maps power → slide distance (placeholder formula until measured).
+
+**"Send" strategy (`main.c`).** Push the object with the claw to the column `SEND_COLUMN_X_MM` at y ≈ 850 mm,
+release, reverse until the strike plane is behind the object, turn to 0° (right turn), creep forward so the
+strike plane is on the object (axle x = object x + 65 mm), and strike north. The target is the centre of the
+opponent's starting area (aim y ≈ 1475–1500 mm, inside both the 35 cm and 40 cm interpretations).
+
+## 5. Files and task split (4 people)
 
 | Person | Files |
 |---|---|
-| A | `movement.c`: drive straight, turn in place, goto, motor arbitration |
-| B | `sensors.c`, `position.c`: sensor thread, odometry + gyro fusion, wall / ultrasonic correction |
-| C | `gripper.c`, `launcher.c`, `actuator.c` |
-| D | `safety.c` (midline thread, 3-minute timer), `main.c`, `hal_*.c` |
+| A | `movement.c`: straight, turn in place, goto, fence-aware turning, motor arbitration |
+| B | `sensors.c`, `position.c`: sensor thread, gyro bias, odometry + gyro fusion, wall alignment |
+| C | `gripper.c`, `launcher.c`: claw and side striker |
+| D | `safety.c` (midline thread, timer), `main.c` (commands, strategy), `hal_*.c` |
 
-Shared: `config.h`, `common.c`, `robot_state.c`.
+Shared: `config.h`, `outline.h` (robot outline), `common.c`, `robot_state.c`.
+`hal_ev3.c` is the real hardware backend, `hal_sim.c` the laptop simulator. The Makefile lists the sources
+explicitly (no new `.c` files were added for the striker).
 
-## 4. Build and Test
+## 6. Build and run
+
+**Cross-compile on a Mac (Apple silicon) and run on the EV3** with `build.sh` (Docker image `ev3cc`,
+ev3dev-c as a submodule):
 
 ```bash
-# Simulator on a laptop (tests threads and control logic without the robot)
+export EV3_HOST=169.254.49.247        # robot IP over USB (or its Wi-Fi IP)
+./build.sh sensors                    # check that every sensor is detected
+./build.sh launch 20                  # striker test, robot LIFTED, low power first
+./build.sh run                        # full game flow
+```
+
+`build.sh` builds in Docker, copies `robot` to the brick with `scp`, then runs it over `ssh -t`.
+Robot password: `maker`. Wi-Fi: eduroam / Uranus do not work; use the hotspot or USB.
+
+**Simulator on a laptop** (tests the threads and control logic without the robot):
+
+```bash
 make SIM=1
 ./robot_sim -n straight 800     # -n: disable midline guard, bench tests only
 ./robot_sim -n turn 90
-./robot_sim -n square 400       # check odometry drift
-./robot_sim -n wall             # wall alignment
+./robot_sim -n square 400       # odometry drift
+./robot_sim -n wall             # wall alignment with the rear bumper
 ./robot_sim -n us               # ultrasonic correction
-./robot_sim grip | launch
-./robot_sim midline             # drive at the midline on purpose; safety must stop it
+./robot_sim grip
+./robot_sim launch 100          # striker; prints the peak arm speed
+./robot_sim midline             # drives at the midline on purpose; safety must stop it
 ./robot_sim -t 5 timer          # the timer must stop all motors after 5 s
+./robot_sim -y sendobj 0 100    # fetch object 0, centre it and strike it at 100 %
 ./robot_sim -y -t 40 run        # full game flow (demo strategy)
-
-# Real EV3 (on the brick; ev3dev-c and os_robot in the same parent folder)
-git clone https://github.com/in4lio/ev3dev-c   # already ships the EV3 library, no need to build it
-cd os_robot && make
-./robot sensors                                 # first check that every sensor is detected
 ```
 
-In the simulator the right wheel is deliberately 1.5% larger than the left, and the gyro drifts. Driving 800 mm straight still keeps the heading within ±0.5°, and the estimated position is within 3 mm of the true position.
+Commands: `sensors straight turn square wall us grip launch [pct] pickup fetch <i> place [i] send [pct]
+sendobj <i> [pct] midline timer run`. In the simulator the right wheel is 1.5 % larger than the left and the
+gyro drifts on purpose; `send` needs an object in the claw and reports "nothing close in front" otherwise.
 
-## 5. Tuning Order on the Real Robot
+## 7. Tuning order on the real robot
 
-1. `./robot sensors`: check that `*_DIR` is correct. Tacho counts must increase when the wheels roll forward, and the gyro reading must increase when turning left.
-2. `straight 1000`: measure the actual distance with a tape measure and correct `WHEEL_DIAMETER_MM`.
-3. Unplug the gyro and run `turn 360` to correct `AXLE_TRACK_MM`. This value determines the fallback accuracy without the gyro.
-4. Tune `HEADING_KP/KD` (lower them if the robot wobbles while driving straight) and `TURN_KP`.
-5. `midline`: on the real field, check the stopping distance and the color number the sensor reads for the midline.
+1. `./build.sh sensors`: check every `*_DIR`. Tacho counts must increase when the wheels roll forward and the
+   gyro must increase when turning left.
+2. `straight 1000`: measure with a tape measure and correct `WHEEL_DIAMETER_MM`.
+3. Unplug the gyro, run `turn 360` and correct `AXLE_TRACK_MM`.
+4. Tune `HEADING_KP/KD` and `TURN_KP`.
+5. Measure and update the `MEASURE` values: `ROBOT_BACK_MM`, `ROBOT_LEFT_MM`, `EV3_FRONT_AHEAD_OF_AXLE_MM`,
+   `HOLD_OBJ_AHEAD_MM`, `STRIKER_CONTACT_LEFT_MM`, `STRIKER_PLANE_FORE_MM`, sensor offsets, real object
+   positions, `START_AREA_Y_MIN_MM`. The whole robot (with the striker) must fit in 30×30 cm at the start.
+6. Striker, **robot lifted first**: `launch 20` (direction? travel? returns home?). If the arm turns the wrong
+   way, flip `LAUNCHER_DIR`. Tune `LAUNCH_BRAKE_LEAD_DEG` so the arm does not slam, then `launch 100`.
+7. Put the robot on the floor, strike with several powers, measure the slide distance and fill `LAUNCH_CAL_INIT`.
+8. `midline`: check the stopping distance and the colour value of the midline on the real field.
 
-## 6. Notes for Stage 3
+## 8. Notes
 
-- All `move_*` functions are blocking. When one returns `MOVE_ABORT_SAFETY`, the strategy must decide what to do next.
-- For consecutive turns, use `move_turn_to()` with absolute angles instead of chaining `move_turn()`, otherwise the ±1° error of each turn accumulates.
-- At the start position the robot's back touches the wall; drive forward at least 50 mm before turning in place, or the rear corners will hit the wall.
-- The ball coordinates in `strategy_run()` are only examples; replace them with the real positions on the field.
+- All `move_*` functions block; `MOVE_ABORT_SAFETY` means safety took over and the strategy must decide.
+- For consecutive turns use `move_turn_to()` with absolute angles so the ±1° error does not accumulate.
+- At the start the robot's back is close to the fence line; drive forward before turning in place. Because
+  of the striker wing, the turning clearance near the left fence is larger than before.
+- Objects on the opponent's half cannot be reached (midline rule). Starting areas are the opponent's targets.
+- Round length 180 s. Competition #1 is on 14 Dec 2026; final on 11 Jan 2027.
+
+## Status
+
+- Tested: compiles for both backends; the simulator runs `launch`, `place`, `wall`, `sendobj`.
+- Not yet tested on hardware: striker direction/limits, slide-distance calibration, fence-aware turns.
