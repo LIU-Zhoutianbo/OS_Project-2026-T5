@@ -52,13 +52,15 @@
 /* --- measured by the team (Dec 2026) --- */
 #define CLAW_AHEAD_OF_EV3_MM  145.0  /* front claw tip is 14.5 cm in front of the EV3 front edge (claw open) */
 /* --- ESTIMATED from the photo: MEASURE with a ruler and fix --- */
-#define EV3_FRONT_AHEAD_OF_AXLE_MM 15.0   /* EV3 front edge is this far in FRONT of the wheel axle */
-#define ROBOT_BACK_MM        110.0   /* axle -> rear end incl. the rear touch bumper (MEASURE) */
+#define EV3_FRONT_AHEAD_OF_AXLE_MM 0.0    /* sketch of 10 Dec: the wheels sit on the EV3 front edge, so axle = EV3 front edge (MEASURE) */
+#define ROBOT_BACK_MM        120.0   /* axle -> rear end: EV3 is 12 cm long, backed against a fence the axle is 120 mm away (sketch) */
 #define ROBOT_RIGHT_MM       75.0    /* axle centre line -> right side (outer face of the right wheel) */
 #define ROBOT_LEFT_MM        200.0   /* axle centre line -> left side incl. striker arm resting at home (MEASURE) */
-#define ROBOT_FRONT_MM       (EV3_FRONT_AHEAD_OF_AXLE_MM + CLAW_AHEAD_OF_EV3_MM)   /* axle -> claw tip */
-#define US_OFFSET_MM         80.0    /* ultrasonic sensor in front of the axle (MEASURE) */
-#define COLOR_OFFSET_MM      100.0   /* colour sensor in front of the axle (MEASURE) */
+#define CLAW_CLOSED_AHEAD_OF_EV3_MM 200.0   /* sketch: the CLOSED claw reaches 20 cm ahead of the EV3 front edge, the open one 14 cm */
+#define ROBOT_FRONT_OPEN_MM  (EV3_FRONT_AHEAD_OF_AXLE_MM + CLAW_AHEAD_OF_EV3_MM)          /* axle -> open claw tip */
+#define ROBOT_FRONT_MM       (EV3_FRONT_AHEAD_OF_AXLE_MM + CLAW_CLOSED_AHEAD_OF_EV3_MM)    /* axle -> closed claw tip (worst case) */
+#define US_OFFSET_MM         110.0   /* ultrasonic sensor in front of the axle (sketch: 11 cm ahead of the EV3 front edge) */
+#define COLOR_OFFSET_MM      110.0   /* colour sensor, same row as the sonar in the sketch (MEASURE) */
 #define HOLD_OBJ_AHEAD_MM    125.0   /* axle -> centre of an object held in the closed claw (MEASURE) */
 #define CLAW_HALF_WIDTH_MM   70.0    /* half of the width of the OPEN claw (MEASURE) */
 #define STRIKER_HALF_DEPTH_MM 30.0   /* half of the fore-aft depth of the striker assembly on the left */
@@ -90,15 +92,16 @@
  * (x, y) is the axle; the footprint is [x-LEFT, x+RIGHT] x [y-BACK, y+FRONT] when facing north. */
 #define START_THETA_DEG      90.0
 #define START_X_MM           (START_AREA_X_MIN_MM + START_AREA_SIZE_MM / 2.0 + (ROBOT_LEFT_MM - ROBOT_RIGHT_MM) / 2.0)
-#define START_Y_MM           (START_AREA_Y_MIN_MM + START_AREA_SIZE_MM / 2.0 + (ROBOT_BACK_MM - ROBOT_FRONT_MM) / 2.0)
+#define START_Y_MM           (START_AREA_Y_MIN_MM + START_AREA_SIZE_MM / 2.0 + (ROBOT_BACK_MM - ROBOT_FRONT_OPEN_MM) / 2.0)
 
 /* Robot outline in the robot frame {fore, left} in mm: claw, body, and the striker "wing" on the left.
  * The robot is T-shaped: the striker sticks out ~20 cm on the left, only around STRIKER_PLANE_FORE_MM.
+ * This is the outline with the claw OPEN; with an object held the closed claw tip (ROBOT_FRONT_MM) is added.
  * Used for the fence check when turning, for the midline guard and by the simulator. Vertices only:
  * the field is convex, so a polygon is inside when all its vertices are. */
 #define ROBOT_OUTLINE_INIT \
-    { ROBOT_FRONT_MM,                                   CLAW_HALF_WIDTH_MM }, \
-    { ROBOT_FRONT_MM,                                  -CLAW_HALF_WIDTH_MM }, \
+    { ROBOT_FRONT_OPEN_MM,                              CLAW_HALF_WIDTH_MM }, \
+    { ROBOT_FRONT_OPEN_MM,                             -CLAW_HALF_WIDTH_MM }, \
     { 45.0,                                            -ROBOT_RIGHT_MM }, \
     { -ROBOT_BACK_MM,                                  -ROBOT_RIGHT_MM }, \
     { -ROBOT_BACK_MM,                                   ROBOT_RIGHT_MM }, \

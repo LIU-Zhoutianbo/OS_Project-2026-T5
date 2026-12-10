@@ -23,6 +23,7 @@ static double footprint_max_y(const pose_t *p)
     double c = cos(DEG2RAD(p->theta)), s = sin(DEG2RAD(p->theta)), m = -1e9;
     for (int i = 0; i < ROBOT_OUTLINE_N; i++)
         m = fmax(m, p->y + ROBOT_OUTLINE[i][0] * s + ROBOT_OUTLINE[i][1] * c);
+    m = fmax(m, p->y + ROBOT_FRONT_MM * s);          /* always assume the claw is closed: the worst case */
     return m;
 }
 

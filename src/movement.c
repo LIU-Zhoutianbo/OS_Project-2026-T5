@@ -2,6 +2,7 @@
 #include "position.h"
 #include "outline.h"
 #include "safety.h"
+#include "gripper.h"
 #include "robot_state.h"
 #include "config.h"
 #include "common.h"
@@ -162,14 +163,25 @@ move_result_t move_straight(double mm, int max_speed)
  * is free, take the long way. */
 #define TURN_FENCE_MARGIN_MM 5.0
 
+/* outline vertices (fore, left); while an object is held the closed claw tip is one more vertex */
+static int outline_n(void) { return ROBOT_OUTLINE_N + (gripper_has_ball() ? 1 : 0); }
+static void outline_pt(int i, double *f, double *l)
+{
+    if (i < ROBOT_OUTLINE_N) { *f = ROBOT_OUTLINE[i][0]; *l = ROBOT_OUTLINE[i][1]; }
+    else { *f = ROBOT_FRONT_MM; *l = 0; }
+}
+
 static bool turn_is_clear(const pose_t *p, double deg)
 {
+    const int n = outline_n();
     const int steps = (int)(fabs(deg) / 3.0) + 1;
     for (int s = 1; s <= steps; s++) {
         double th = DEG2RAD(p->theta + deg * s / steps), c = cos(th), sn = sin(th);
-        for (int i = 0; i < ROBOT_OUTLINE_N; i++) {
-            double wx = p->x + ROBOT_OUTLINE[i][0] * c - ROBOT_OUTLINE[i][1] * sn;
-            double wy = p->y + ROBOT_OUTLINE[i][0] * sn + ROBOT_OUTLINE[i][1] * c;
+        for (int i = 0; i < n; i++) {
+            double f, l;
+            outline_pt(i, &f, &l);
+            double wx = p->x + f * c - l * sn;
+            double wy = p->y + f * sn + l * c;
             if (wx < TURN_FENCE_MARGIN_MM || wx > FIELD_WIDTH_MM - TURN_FENCE_MARGIN_MM ||
                 wy < TURN_FENCE_MARGIN_MM || wy > FIELD_LENGTH_MM - TURN_FENCE_MARGIN_MM) return false;
         }
@@ -205,9 +217,11 @@ bool move_turn_clear(double deg)
 static bool near_fence(const pose_t *p, double margin)
 {
     double th = DEG2RAD(p->theta), c = cos(th), sn = sin(th);
-    for (int i = 0; i < ROBOT_OUTLINE_N; i++) {
-        double wx = p->x + ROBOT_OUTLINE[i][0] * c - ROBOT_OUTLINE[i][1] * sn;
-        double wy = p->y + ROBOT_OUTLINE[i][0] * sn + ROBOT_OUTLINE[i][1] * c;
+    for (int i = 0; i < outline_n(); i++) {
+        double f, l;
+        outline_pt(i, &f, &l);
+        double wx = p->x + f * c - l * sn;
+        double wy = p->y + f * sn + l * c;
         if (wx < margin || wx > FIELD_WIDTH_MM - margin || wy < margin || wy > FIELD_LENGTH_MM - margin) return true;
     }
     return false;
