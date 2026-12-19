@@ -90,6 +90,9 @@ int gripper_close(void)
  *   Empty claws read 2550 (no echo) or the distance to the wall / object in front.
  * So one reading counts as "looks like an object": ≤ GRIP_US_HAS_MM, or inside the false-reading range GRIP_US_FLAT_LO_MM–GRIP_US_FLAT_HI_MM.
  * (Can't use "closer than the wall": it would be wrong when another object happens to be 30–40 cm in front) */
+/* 2026-12-19: cheap flag (no waiting): the claws are closed on something, or at the rest position. move_turn() uses it to turn slower */
+bool gripper_is_closed(void) { return closed; }
+
 bool gripper_has_ball(void)
 {
     sensor_snapshot_t s;

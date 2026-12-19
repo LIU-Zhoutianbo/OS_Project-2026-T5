@@ -133,7 +133,7 @@ Professor's remark on competition #1: "the robot is a bit too fast, increase rel
 
 | Change | Where | Details |
 |---|---|---|
-| Slower motion | `config.h` | `DRIVE_MAX_SPEED` 700 → 450, `TURN_MAX_SPEED` 350 → 220, `DRIVE_ACCEL` 1500 → 900, `DRIVE_DECEL` 1200 → 900. **Estimates**, tune on the real robot |
+| Slower turns while holding an object | `config.h`, `movement.c` | new `TURN_HOLD_MAX_SPEED` = 220 (normal `TURN_MAX_SPEED` stays 350); `move_turn()` uses it whenever the claws are closed (`gripper_is_closed()`: carrying an object, or at the rest position). Driving speeds and accelerations are unchanged. **Estimate**, tune on the real robot |
 | Blocked > 5 s → back off the other way | `movement.c`: `move_straight_escape()`, used by `move_goto()` | pushes again after each stall; if blocked for `BLOCK_ESCAPE_MS` (5 s) without progress, drives `ESCAPE_BACKOFF_MM` (150 mm) the other way and returns `MOVE_BLOCKED`. Test: `./robot -y -- escape -1500` against a fence |
 | Go home at the end | `main.c`: `return_home()` | `run` stops taking new objects when less than `RETURN_RESERVE_MS` (30 s) is left, then drives back into the start area (`HOME_X_MM`, `START_Y_MM`) and turns to the start heading. Command: `home` |
 | Start without a keyboard | `main.c`: `-d sec` | counts down `sec` seconds, then starts; started from the brick menu (no terminal) it counts down 10 s by itself |

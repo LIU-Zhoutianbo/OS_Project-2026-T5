@@ -199,14 +199,15 @@
 #define US_READ_EVERY        5       /* read the ultrasonic every 5 periods (hardware about 10–15 Hz) */
 
 /* ---------- Motion control ---------- */
-#define DRIVE_MAX_SPEED      450     /* tacho count/s (large motor max about 1050). 2026-12-19: 700 -> 450, the professor said the robot is a bit too fast (estimate, tune on the real robot) */
+#define DRIVE_MAX_SPEED      700     /* tacho count/s (large motor max about 1050) */
 #define DRIVE_MIN_SPEED      80
-#define DRIVE_ACCEL          900.0   /* count/s^2, acceleration when starting (2026-12-19: was 1500, softer start) */
-#define DRIVE_DECEL          900.0   /* count/s^2, deceleration before arriving (2026-12-19: was 1200) */
+#define DRIVE_ACCEL          1500.0  /* count/s^2, acceleration when starting */
+#define DRIVE_DECEL          1200.0  /* count/s^2, deceleration before arriving */
 #define STRAIGHT_TOL_MM      3.0
 #define HEADING_KP           12.0    /* heading correction while driving straight: 12 count/s speed difference per 1° error */
 #define HEADING_KD           40.0
-#define TURN_MAX_SPEED       220     /* 2026-12-19: was 350, the turns were too fast */
+#define TURN_MAX_SPEED       350
+#define TURN_HOLD_MAX_SPEED  220     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
 #define TURN_MIN_SPEED       60
 #define TURN_KP              6.0
 #define TURN_TOL_DEG         1.0

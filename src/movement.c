@@ -2,6 +2,7 @@
 #include "position.h"
 #include "safety.h"
 #include "robot_state.h"
+#include "gripper.h"
 #include "config.h"
 #include "common.h"
 
@@ -194,7 +195,9 @@ move_result_t move_straight_escape(double mm, int max_speed)
 
 move_result_t move_turn(double deg, int max_speed)
 {
-    const double vmax = clampi(abs(max_speed), TURN_MIN_SPEED, TURN_MAX_SPEED);
+    /* 2026-12-19: slower turns while an object is in the claws (it can slip out); the claws are closed while carrying an object */
+    const int turn_cap = gripper_is_closed() ? TURN_HOLD_MAX_SPEED : TURN_MAX_SPEED;
+    const double vmax = clampi(abs(max_speed), TURN_MIN_SPEED, turn_cap);
     const double target = position_heading_cont() + deg;   /* 連續角度：可以轉超過 180° */
     const uint64_t t0 = now_ms();
     const uint64_t timeout = 1500 + (uint64_t)(fabs(deg) * 30);
