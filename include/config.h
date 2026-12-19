@@ -1,224 +1,284 @@
 /*
- * config.h — 硬體型態與所有可調參數（全組共用，改參數只改這裡）
+ * config.h — hardware layout and every tunable parameter (shared by the whole group; change parameters only here)
  *
- * ===== 預設硬體型態（Stage 1 機構完成後請實測並修改）=====
+ * ===== Default hardware layout (measure and update after the Stage 1 build is finished) =====
  *
- *   主機   : LEGO EV3 brick + ev3dev (Debian) + ev3dev-c 函式庫
- *   底盤   : 雙輪差速驅動，後方萬向球 (caster)
+ *   Main unit : LEGO EV3 brick + ev3dev (Debian) + ev3dev-c library
+ *   Chassis   : two-wheel differential drive, caster ball at the back
  *
- *   Output A : 中型馬達  - 夾爪 (gripper)，往正方向 = 夾緊
- *   Output B : 大型馬達  - 左輪
- *   Output C : 大型馬達  - 右輪
- *   Output D : 馬達      - 左側擊打臂 (side striker)：掃過 LAUNCH_ANGLE_DEG，把物體像冰球一樣打出去
+ *   Output A : medium motor - gripper; angles are hard-coded in the "Gripper" section below (2026-12-12)
+ *   Output B : large motor  - left wheel
+ *   Output C : large motor  - right wheel
+ *   Output D : medium motor - side golf club (motor drives the club directly, changed back on 2026-12-12), positive direction = swing forward (log: max speed 1560 = medium motor)
  *
- *   Input 1  : 超音波感測器 - 朝正前方，量牆/障礙距離
- *   Input 2  : 陀螺儀       - 水平裝在車體中心附近
- *   Input 3  : 顏色感測器   - 朝下裝在車頭，偵測中線
- *   Input 4  : 觸碰感測器   - 裝在車尾（後保險桿），倒車碰到牆就會按下
+ *   Input 1  : ultrasonic sensor - facing straight ahead, measures distance to walls/obstacles
+ *   Input 2  : gyro sensor       - mounted flat near the centre of the body
+ *   Input 3  : colour sensor     - facing down at the front, detects the middle line
+ *   Input 4  : touch sensor      - since 2026-12-12 mounted at the back: pressed when reversing into a wall = touched the wall (the gripper now uses the ultrasonic sensor instead)
  *
- * ===== Coordinate system (matches the 2026 field drawing, robot #1 = lower half) =====
- *   Origin = lower-left corner of the field, x along the SHORT fence to the right (0..1200),
- *   y along the LONG fence toward the opponent (0..2000, midline at y = 1000).
- *   Both starting areas touch the LEFT long fence (x = 0).
- *   theta: 0 deg = +x, counter-clockwise positive (90 deg = facing the midline).
- *   Robot position (x, y) = midpoint between the two drive wheels (the axle).
- *   Robot frame: forward = fore-aft axis, LEFT is positive lateral (the striker is on the left).
+ * ===== Coordinate system =====
+ *   Origin at the "back-left corner" of our half, x axis along the back line to the right, y axis toward the opponent (toward the middle line).
+ *   θ = 0° along the x axis, counter-clockwise positive (θ = 90° means the front faces the middle line).
+ *   Robot position (x, y) = midpoint between the two wheel centres (the axle).
+ *
+ *   This coordinate system is always "our side", so whichever side we are given, y always points to the middle line and the middle line is always at y = 1000.
+ *   Every x in this file is written as Robot 1 in the rules drawing (start area on the left-hand side);
+ *   the program reads them through FX(x), which mirrors them automatically when the side is SIDE_RIGHT. See "Which side are we on" below.
  */
 #ifndef CONFIG_H
 #define CONFIG_H
 
-/* ---------- 馬達接埠 ---------- */
+/* ---------- Motor ports ---------- */
 #define PORT_GRIPPER    'A'
 #define PORT_LEFT       'B'
 #define PORT_RIGHT      'C'
 #define PORT_LAUNCHER   'D'
 
-/* 馬達方向：+1 / -1，讓「正速度 = 前進 / 夾緊 / 揮出」。裝反就改號 */
+/* Motor direction: +1 / -1, so that "positive speed = forward / close / swing out". If mounted the other way, change the sign */
 #define LEFT_DIR        (+1)
 #define RIGHT_DIR       (+1)
-#define GRIPPER_DIR     (+1)
+#define GRIPPER_DIR     (+1)    /* gripper does not need changing: fill GRIP_OPEN_POS / GRIP_CLOSE_POS directly with the motor angles measured with grip_jog.sh */
 #define LAUNCHER_DIR    (+1)
 
-/* EV3 陀螺儀原生是「順時針為正」，我們用逆時針為正 → -1。
- * 若陀螺儀上下顛倒安裝，改成 +1。 */
+/* The EV3 gyro natively counts "clockwise positive"; we use counter-clockwise positive → -1.
+ * If the gyro is mounted upside down, change to +1. */
 #define GYRO_DIR        (-1)
+/* Gyro scale correction.
+ * 2026-12-13 measured: ./robot sensors 60, turned by hand counter-clockwise 5 full turns, printed 1863.1° (GYRO_SCALE was 1.042 then)
+ *   → raw reading 1863.1 / 1.042 = 1788 → 1800 / 1788 = 1.007 (the gyro only under-counts by 0.7 %).
+ * So the 15° error in square 300 is mainly not caused by the gyro.
+ * How to measure again: ./robot sensors 60, turn N full turns, read R → new GYRO_SCALE = old × 360N / R */
+#define GYRO_SCALE      1.007
 
-/* ---------- 底盤幾何 (mm) ---------- */
-#define WHEEL_DIAMETER_MM    56.0    /* EV3 標準輪胎 56x28 */
-#define AXLE_TRACK_MM        120.0   /* 左右輪接地點距離，實測後校正轉彎 */
-#define COUNTS_PER_REV       360.0   /* EV3 馬達 tacho 每圈 360 count */
+/* ---------- Chassis geometry (mm) ---------- */
+#define WHEEL_DIAMETER_MM    56.0    /* standard EV3 tyre 56x28 */
+#define AXLE_TRACK_MM        120.0   /* distance between the left and right wheel contact points; calibrate turning after measuring */
+#define COUNTS_PER_REV       360.0   /* EV3 motor tacho: 360 counts per turn */
 #define MM_PER_COUNT         (3.14159265358979323846 * WHEEL_DIAMETER_MM / COUNTS_PER_REV)
 
-/* --- measured by the team (Dec 2026) --- */
-#define CLAW_AHEAD_OF_EV3_MM  145.0  /* front claw tip is 14.5 cm in front of the EV3 front edge (claw open) */
-/* --- ESTIMATED from the photo: MEASURE with a ruler and fix --- */
-#define EV3_FRONT_AHEAD_OF_AXLE_MM 0.0    /* sketch of 10 Dec: the wheels sit on the EV3 front edge, so axle = EV3 front edge (MEASURE) */
-#define ROBOT_BACK_MM        120.0   /* axle -> rear end: EV3 is 12 cm long, backed against a fence the axle is 120 mm away (sketch) */
-#define ROBOT_RIGHT_MM       75.0    /* axle centre line -> right side (outer face of the right wheel) */
-#define ROBOT_LEFT_MM        200.0   /* axle centre line -> left side incl. striker arm resting at home (MEASURE) */
-#define CLAW_CLOSED_AHEAD_OF_EV3_MM 200.0   /* sketch: the CLOSED claw reaches 20 cm ahead of the EV3 front edge, the open one 14 cm */
-#define ROBOT_FRONT_OPEN_MM  (EV3_FRONT_AHEAD_OF_AXLE_MM + CLAW_AHEAD_OF_EV3_MM)          /* axle -> open claw tip */
-#define ROBOT_FRONT_MM       (EV3_FRONT_AHEAD_OF_AXLE_MM + CLAW_CLOSED_AHEAD_OF_EV3_MM)    /* axle -> closed claw tip (worst case) */
-#define US_OFFSET_MM         110.0   /* ultrasonic sensor in front of the axle (sketch: 11 cm ahead of the EV3 front edge) */
-#define COLOR_OFFSET_MM      110.0   /* colour sensor, same row as the sonar in the sketch (MEASURE) */
-#define HOLD_OBJ_AHEAD_MM    125.0   /* axle -> centre of an object held in the closed claw (MEASURE) */
-#define CLAW_HALF_WIDTH_MM   70.0    /* half of the width of the OPEN claw (MEASURE) */
-#define STRIKER_HALF_DEPTH_MM 30.0   /* half of the fore-aft depth of the striker assembly on the left */
+/* [2026-12-09 updated by Ting] Real sizes: EV3 is 12 cm long; tip of the (closed) claw → where the bracket touches the EV3 = 17 cm; claw length 7 cm;
+ * claw open width 18 cm; axle 9 cm, width including tyres 15 cm. Whole robot is about 29 cm long.
+ * The three values below are converted assuming "the axle is right under the middle of the EV3". TODO measure: axle centre → claw tip, → rear end */
+#define ROBOT_FRONT_MM       200.0   /* axle centre → front-most point of the robot (claw tip) */
+#define ROBOT_BACK_MM        120.0    /* axle centre → rear end (used for wall alignment) */
+#define ROBOT_HALF_WIDTH_MM  90.0    /* claw open 18 cm / 2 (wider than the 15 cm tyres) */
+#define US_OFFSET_MM         110.0    /* 2026-12-13 measured 11 cm (11.5 on 12-12): how far the front of the ultrasonic sensor is ahead of the axle */
+#define COLOR_OFFSET_MM      110.0   /* how far the colour sensor is ahead of the axle */
 
-/* ---------- Field (mm), from the 2026 field drawing ---------- */
-#define FIELD_WIDTH_MM       1200.0  /* 1 m 20 */
-#define FIELD_LENGTH_MM      2000.0  /* 2 m, both halves */
+/* ========== Which side are we on (CHECK BEFORE THE GAME!) ==========
+ *
+ *   Standing on our back line, looking toward the middle line:
+ *     SIDE_LEFT  : start area against the long wall on the "left-hand side", the cylinder row on the right-hand side (= Robot 1 in the rules drawing)
+ *     SIDE_RIGHT : start area against the long wall on the "right-hand side" (given the other start area, or the field is set up mirrored)
+ *
+ *   With SIDE_RIGHT every x automatically becomes FIELD_WIDTH_MM - x; y, the middle line and the 90° toward the middle line do not change.
+ *
+ *   Two ways to change it, pick one:
+ *     1. Change the line below and recompile
+ *     2. No recompiling, add an option when running:  ./robot -s L run    or    ./robot -s R run
+ */
+#define DEFAULT_FIELD_SIDE   SIDE_LEFT
+
+/* ---------- Field (mm), from the rules drawing ---------- */
+#define FIELD_WIDTH_MM       1200.0  /* 1m20 */
+#define FIELD_LENGTH_MM      2000.0  /* 2m, both halves together */
 #define MIDLINE_Y_MM         (FIELD_LENGTH_MM / 2.0)
+/* The four corners of the field are not right angles, they are arcs (measured 2026-12-09):
+ *   the arc's top is 4 cm from the real corner, and it runs along both walls to 2 cm from the corner before joining the wall.
+ *   The rear of the robot is 15 cm wide (half width 75 mm), so when reversing into the back wall with the front facing the middle line, the axle x must be at least 95 (= 20 + 75)
+ *   for the rear to sit flat against the back wall and not hit the arc first; for example (95, 120). Same for the side wall.
+ *   The program does not model the arcs yet: in the corners the wall is at most ~4 cm closer than the rectangle, far less than SEARCH_WALL_MARGIN_MM (12 cm),
+ *   so it is not mistaken for an object. At the start we hit the side wall at y = 500, far from the corner, so it is not affected. */
+#define FIELD_CORNER_ARC_MM  20.0    /* how far from the corner the arc runs along the wall */
 
-#define CENTER_TARGET_X_MM        (FIELD_WIDTH_MM / 2.0)   /* central target: circle on the midline */
-#define CENTER_TARGET_Y_MM        MIDLINE_Y_MM
-#define CENTER_TARGET_DIAM_MM     300.0
+/* Start area: 30 x 30 cm, against the long side wall (on the left as seen by Robot 1) */
+#define START_AREA_MM        300.0
+#define START_AREA_Y0_MM     350.0   /* TODO updated by TING: the side of the start area nearest the x axis is 35 cm from the x axis */
 
-/* Starting areas: 300 x 300 mm, touching the LEFT long fence.
- * The drawing says "40 cm from the shorter fence" in the text but the dimension arrow says "35 cm".
- * MEASURE the real field and set this one number (distance from the short fence to the nearest edge
- * of OUR starting area). The opponent area is the mirror image (see OPP_AREA_*). */
-#define START_AREA_SIZE_MM   300.0
-#define START_AREA_X_MIN_MM  0.0
-#define START_AREA_Y_MIN_MM  350.0
-#define OPP_AREA_Y_CENTER_MM (FIELD_LENGTH_MM - START_AREA_Y_MIN_MM - START_AREA_SIZE_MM / 2.0)
-#define OPP_AREA_X_CENTER_MM (START_AREA_X_MIN_MM + START_AREA_SIZE_MM / 2.0)
+/* Start position (updated 2026-12-09): axle centre at (120, 500), claws pointing at (1200, 500), i.e. the front faces 0° (straight to the right).
+ * x and the angle are Robot 1 view; wrap them with FX() / FTH() when used; with SIDE_RIGHT they become (1080, 500), facing 180°, automatically */
+#define START_X_MM           120.0
+#define START_Y_MM           500.0
+#define START_THETA_DEG      0.0
+/* 2026-12-12: at the start, reverse into the side wall to correct x and heading or not (used by run / center / place).
+ *   0 = don't hit it: trust the start position placed by hand. When placing the robot, the rear must sit "fully" flat against the side wall (then x and heading are right), with the axle START_Y_MM from our back line (then y is right).
+ *       The program only drives forward a few cm to leave the wall, so the rear does not sweep the wall when turning in place.
+ *   1 = hit it: reverse into the side wall, correct x and heading automatically (y must still be placed by hand). */
+#define START_WALL_ALIGN     0
+/* 2026-12-12: correct y at the start (the rear against the side wall only fixes x; where the y = 0 back line is must be measured separately).
+ *   1 = drive forward to where turning in place will not sweep the wall → turn the front toward our back line (−90°) → measure the distance to the back wall with the ultrasonic sensor, correct y. Takes about 4 s more.
+ *   If the ultrasonic reading differs from the hand-placed y by more than US_GATE_MM (15 cm) it is rejected and the original y is kept. */
+#define START_Y_US_CORRECT   1
 
-/* Game pieces: cube 50 x 50 x 48 mm, cylinder diameter 50 x 49 mm */
-#define OBJ_SIZE_MM          50.0
-#define OBJ_HALF_MM          25.0
+/* ---------- Scoring targets (Robot 1 view) ---------- */
+#define CENTER_TARGET_X_MM   (FIELD_WIDTH_MM / 2.0)   /* centre target: 30 cm diameter, centre on the middle line */
+#define CENTER_TARGET_Y_MM   MIDLINE_Y_MM
+#define OPP_START_X_MM       (START_AREA_MM / 2.0)    /* centre of the opponent's start area; hitting objects in there also scores */
+#define OPP_START_Y_MM       (FIELD_LENGTH_MM - START_AREA_Y0_MM - START_AREA_MM / 2.0)
 
-/* Start pose: robot centred inside our starting area, facing the midline.
- * (x, y) is the axle; the footprint is [x-LEFT, x+RIGHT] x [y-BACK, y+FRONT] when facing north. */
-#define START_THETA_DEG      90.0
-#define START_X_MM           (START_AREA_X_MIN_MM + START_AREA_SIZE_MM / 2.0 + (ROBOT_LEFT_MM - ROBOT_RIGHT_MM) / 2.0)
-#define START_Y_MM           (START_AREA_Y_MIN_MM + START_AREA_SIZE_MM / 2.0 + (ROBOT_BACK_MM - ROBOT_FRONT_OPEN_MM) / 2.0)
+/* ---------- Placing in the centre circle (Robot 1 view) ----------
+ *   The first object grabbed in the game goes to the centre circle (commands run / center / frontcenter, code in place_center() in src/main.c):
+ *     1. Drive to the staging point: axle at (CENTER_AXLE_X, CENTER_AXLE_Y − CENTER_STAGE_MM); here the robot is still far from the middle line
+ *     2. Front to 90°, drive straight forward until the axle = (CENTER_AXLE_X, CENTER_AXLE_Y)
+ *     3. Turn the front toward the centre of the circle, open the claws to drop it → reverse PLACE_BACKOFF_MM
+ *   The claws may reach over the middle line (the rules allow it); safety only looks at the axle centre, so CENTER_AXLE_Y_MM must be less than the stop line 920 (see "Safety: middle line"). */
+#define CENTER_AXLE_X_MM     550.0   /* 2026-12-12 set by the user, to be measured and tuned tomorrow: where the axle stops when placing in the centre circle */
+#define CENTER_AXLE_Y_MM     800.0
+#define CENTER_STAGE_MM      150.0   /* how far straight behind the stop point the staging point is */
+#define CENTER_APPROACH_SPEED 250    /* speed from the staging point → stop point (count/s); slower so the object doesn't slip */
+#define CENTER_RELEASE_WAIT_MS 500   /* placing in the centre circle: how long to wait after opening the claws before reversing (ms) */
+#define PLACE_BACKOFF_MM     150.0   /* how far to reverse after putting the object down (claws leave the object) */
 
-/* Robot outline in the robot frame {fore, left} in mm: claw, body, and the striker "wing" on the left.
- * The robot is T-shaped: the striker sticks out ~20 cm on the left, only around STRIKER_PLANE_FORE_MM.
- * This is the outline with the claw OPEN; with an object held the closed claw tip (ROBOT_FRONT_MM) is added.
- * Used for the fence check when turning, for the midline guard and by the simulator. Vertices only:
- * the field is convex, so a polygon is inside when all its vertices are. */
-#define ROBOT_OUTLINE_INIT \
-    { ROBOT_FRONT_OPEN_MM,                              CLAW_HALF_WIDTH_MM }, \
-    { ROBOT_FRONT_OPEN_MM,                             -CLAW_HALF_WIDTH_MM }, \
-    { 45.0,                                            -ROBOT_RIGHT_MM }, \
-    { -ROBOT_BACK_MM,                                  -ROBOT_RIGHT_MM }, \
-    { -ROBOT_BACK_MM,                                   ROBOT_RIGHT_MM }, \
-    { STRIKER_PLANE_FORE_MM - STRIKER_HALF_DEPTH_MM,    ROBOT_LEFT_MM }, \
-    { STRIKER_PLANE_FORE_MM + STRIKER_HALF_DEPTH_MM,    ROBOT_LEFT_MM }, \
-    { 45.0,                                             ROBOT_RIGHT_MM }
+/* ---------- Parking spots (Robot 1 view): changed to two stages on 2026-12-11 ----------
+ *   Parking spot 1 (drop spot): drive the axle to (PLACE_AXLE_X_MM, PLACE_AXLE_Y_MM), turn the front toward "object → aim point", open the gripper to put the object down.
+ *                       The object will be GRAB_REACH_MM in front of the axle.
+ *   Parking spot 2 (strike spot): no coordinates needed, the program works it out from the object's position so the object ends up right in front of the club head (see SWING_* below):
+ *                       reverse LAUNCH_BACKOFF_MM → turn right 90° → drive right about SWING_Y_MM → turn back left → drive forward into place → strike.
+ *   The front faces the same way at both parking spots, so the face of the cube that the gripper straightened faces the club head. */
+#define PLACE_AXLE_X_MM      250.0   /* 2026-12-12: axle stops at (250, 760) (was (800, 350) before) */
+#define PLACE_AXLE_Y_MM      760.0
+#define AIM_X_MM             OPP_START_X_MM       /* for now we only shoot at the opponent's starting area; to shoot at the centre change to CENTER_TARGET_X/Y_MM */
+#define AIM_Y_MM             OPP_START_Y_MM
+#define LAUNCH_HEADING_OFFSET_DEG  0.0   /* if after testing the object always goes a fixed angle left/right of the front, put it here (counter-clockwise positive) */
 
-/* Game pieces on OUR half (used by the SIMULATOR ONLY to place objects; the robot finds objects with its sensor). (centres, from the drawing; verify with a tape measure).
- * (3 cubes, then 2 cylinders.) The other half is mirrored about the midline and is out of reach. */
-#define OUR_OBJECTS_INIT_XY \
-    {  600.0,  500.0 }, \
-    {  600.0,  100.0 }, \
-    { 1100.0,  100.0 }, \
-    { 1100.0,  400.0 }, \
-    { 1100.0,  700.0 }
+/* Strike point (robot frame, measure "the front edge of the club head when the club is vertical"). No change needed when switching sides: the club is always on the robot's left */
+#define SWING_X_MM           30.0    /* TODO measure: how many mm the front edge of the club head is in front of the axle (negative if behind the axle) */
+#define SWING_Y_MM           140.0   /* TODO measure: how many mm the centre of the club head is to the "left" of the robot's centre line */
+#define STRIKE_GAP_MM        0.0     /* distance from the object's back edge to the club head's front edge. If the club is stopped by the block and can't reach the object → make it negative (e.g. -5) */
+#define LAUNCH_BACKOFF_MM    100.0   /* how far to reverse after putting the object down before turning: the object must be further from the axle than the claw turning radius 22 cm + object radius + margin */
+#define STRIKE_SPEED         250     /* speed of the last forward drive at parking spot 2 (the object slides past the claws into the club's path), count/s */
+#define GRAB_REACH_MM        175.0   /* 2026-12-13 measured: when holding, axle centre → object centre = 17.5 cm (object about 175 − 110 − 25 = 4 cm from the ultrasonic sensor) */
 
-/* ---------- 時序 ---------- */
-#define GAME_DURATION_S      180     /* 比賽 3 分鐘 */
-#define SENSOR_PERIOD_MS     10      /* 感測 thread 100 Hz */
-#define CONTROL_PERIOD_MS    10      /* 運動控制迴圈 */
-#define SAFETY_PERIOD_MS     10      /* 中線監控 */
-#define US_READ_EVERY        5       /* 超音波每 5 個週期讀一次（硬體約 10–15 Hz） */
+/* ---------- Searching for objects (search.c) ----------
+ *   Method: turn slowly in place once, recording (heading, ultrasonic distance) while turning. Each reading is compared with "the distance the wall should be in this direction";
+ *         a continuous stretch clearly closer than the wall = an object. See the explanation at the top of search.c for details.
+ *   Observation points are all Robot 1 view; wrap them with FX() when used. The program automatically keeps observation points inside the area where "turning once in place will not hit a wall / touch the middle line". */
+/* Starting positions of the 5 objects (Robot 1 view, measured from the rules drawing, TODO check on the field).
+ * We never grab using these (always found by scanning); they are only used to "drive around them" before the first scan */
+#define SEARCH_PRIOR_OBJECTS    { { 600.0, 500.0 }, { 600.0, 100.0 }, { 1100.0, 400.0 }, { 1100.0, 700.0 }, { 1100.0, 100.0 } }
+#define SEARCH_AVOID_MM         (ROBOT_HALF_WIDTH_MM + OBJ_RADIUS_MM + 50.0)   /* driving paths stay at least this far from known objects (incl. 5 cm position error) */
+#define SEARCH_PHASE1_SCANS     10      /* first 10 scans of the game: only at observation points on the object side (opposite the start area) */
+#define SEARCH_P1_POINTS        { { 850.0, 280.0 }, { 820.0, 720.0 } }   /* phase 1 observation points, each ≥ 27 cm from the starting positions of all 5 objects */
+#define SEARCH_STEP_MM          300.0   /* phase 2 zig-zag search over the whole field: spacing of observation points. For "one turn every 10 cm" change to 100 (much slower) */
+#define SEARCH_SCAN_SPEED       90      /* wheel speed while scanning, count/s → about 42°/s, one turn takes about 8.5 s; about one ultrasonic reading every 2° */
+#define SEARCH_MAX_RANGE_MM     800.0   /* ultrasonic readings beyond this are not treated as objects (echoes from small 4 cm high things are unreliable that far) */
+#define SEARCH_WALL_MARGIN_MM   120.0   /* a reading must be this much closer than the "expected wall distance" to count as an object */
+#define SEARCH_EDGE_MARGIN_MM   20.0    /* estimated object centre closer than this to a wall → treated as a corner echo */
+#define US_BEAM_HALF_DEG        12.0    /* TODO ultrasonic beam half-angle: put a cube 40 cm in front, turn slowly and measure "the angle range where it is seen" / 2 */
+#define SEARCH_US_GHOST_LO_MM   318     /* 2026-12-13: readings in this range are not used when searching. The real robot keeps giving a fixed false reading of 326,
+                                         * in the 2026-12-13 dump it formed a fake object (441, 465) on its own. To disable, set LO larger than HI */
+#define SEARCH_US_GHOST_HI_MM   334
+#define SEARCH_MIN_HITS         2       /* a stretch needs at least this many readings to count as an object (filters noise) */
+#define SEARCH_MAX_OBJ_WIDTH_MM 150.0   /* estimated width (after removing the beam) larger than this → not a game object (opponent robot, etc.) */
+#define OBJ_RADIUS_MM           25.0    /* cube / cylinder are both 5 cm wide: the ultrasonic hits the front, the centre is 2.5 cm further back */
+#define SEARCH_STANDOFF_MM      350.0   /* once found, first drive to "axle 35 cm from the object" and scan again up close (must be more than the claw turning radius ~25 cm) */
+#define SEARCH_REFINE_HALF_DEG  25.0    /* close-up scan ±25° */
+#define SEARCH_REFINE_GATE_MM   150.0   /* close-up scan finds something further than this from the first estimate → treat as lost */
+#define SEARCH_APPROACH_SPEED   250     /* drive slowly into the claws for the last part */
+#define SEARCH_FAIL_RADIUS_MM   80.0    /* after 2 failed grabs at the same position, stop going there */
 
-/* ---------- 運動控制 ---------- */
-#define DRIVE_MAX_SPEED      700     /* tacho count/s（大型馬達上限約 1050） */
+/* ---------- Command front: grab the object right in front (2026-12-13) ---------- */
+#define FRONT_MIN_MM         100     /* reading closer than this = not the object to grab (usually the claws themselves), don't start */
+#define FRONT_MAX_MM         800     /* only an ultrasonic reading within this distance counts as "an object in front" (further away it easily sees a wall or something else) */
+#define FRONT_RECHECK_MM     200     /* object further than this: first drive until this distance is left, measure again, then drive the rest */
+#define FRONT_STEP_MM        100.0   /* 2026-12-13: no object seen at first → drive this far forward and measure again */
+#define FRONT_STEP_MAX       4       /* at most this many tries forward (4 × 10 cm = 40 cm), stop if still nothing */
+#define FRONT_BACKOFF_MM     150.0   /* how far command front reverses after grabbing (frontcenter does not reverse) */
+
+/* ---------- Wall alignment / grab check (2026-12-12) ---------- */
+#define REAR_TOUCH           1       /* 1 = touch sensor at the back, reversing into the wall presses it; 0 = not fitted, watch for the wheels stopping (unreliable when slipping) */
+#define ALIGN_EXTRA_MM       80.0    /* when reversing into a wall, reverse at most this much more than "the computed rear-to-wall distance" (so the wheels don't keep spinning when slipping) */
+#define GRIP_VERIFY_BACK_MM  60.0    /* after grabbing, reverse this much and look at the ultrasonic again: a held object moves with the robot (reading unchanged), a wall doesn't (reading grows) */
+#define GRIP_VERIFY_TOL_MM   30      /* ultrasonic readings (median) before and after reversing differ by more than this → not holding anything (it's a wall or something else in front) */
+
+/* ---------- Timing ---------- */
+#define GAME_DURATION_S      180     /* game is 3 minutes */
+#define SENSOR_PERIOD_MS     10      /* sensor thread 100 Hz */
+#define CONTROL_PERIOD_MS    10      /* motion control loop */
+#define SAFETY_PERIOD_MS     10      /* middle-line monitoring */
+#define US_READ_EVERY        5       /* read the ultrasonic every 5 periods (hardware about 10–15 Hz) */
+
+/* ---------- Motion control ---------- */
+#define DRIVE_MAX_SPEED      700     /* tacho count/s (large motor max about 1050) */
 #define DRIVE_MIN_SPEED      80
-#define DRIVE_ACCEL          1500.0  /* count/s^2，起步加速 */
-#define DRIVE_DECEL          1200.0  /* count/s^2，到點前減速 */
+#define DRIVE_ACCEL          1500.0  /* count/s^2, acceleration when starting */
+#define DRIVE_DECEL          1200.0  /* count/s^2, deceleration before arriving */
 #define STRAIGHT_TOL_MM      3.0
-#define HEADING_KP           12.0    /* 直走時航向修正：每 1° 誤差差速 12 count/s */
+#define HEADING_KP           12.0    /* heading correction while driving straight: 12 count/s speed difference per 1° error */
 #define HEADING_KD           40.0
 #define TURN_MAX_SPEED       350
 #define TURN_MIN_SPEED       60
 #define TURN_KP              6.0
 #define TURN_TOL_DEG         1.0
-#define STALL_TIMEOUT_MS     400     /* 這麼久沒前進就判定卡住 */
+#define STALL_TIMEOUT_MS     400     /* no progress for this long → considered stuck */
 
-/* 航向融合：dθ = w * dθ_gyro + (1-w) * dθ_encoder（無陀螺儀時自動退回純編碼器） */
+/* Heading fusion: dθ = w * dθ_gyro + (1-w) * dθ_encoder (falls back to encoders only when there is no gyro) */
 #define GYRO_WEIGHT          0.98
-#define GYRO_BIAS_MS         4000    /* 開機時靜止量測陀螺儀零偏的時間（車必須完全不動） */
 
-/* ---------- 位置校正 ---------- */
+/* ---------- Position correction ---------- */
 #define US_MIN_VALID_MM      40
 #define US_MAX_VALID_MM      2000
-#define US_GATE_MM           150.0   /* 量到的和預期差太多 → 視為看到球/對手，不採用 */
-#define AXIS_ALIGN_TOL_DEG   8.0     /* 車頭需大致對齊座標軸才用超音波校正 */
+#define US_GATE_MM           150.0   /* measured and expected differ too much → treated as seeing an object/opponent, not used */
+#define AXIS_ALIGN_TOL_DEG   8.0     /* the front must be roughly aligned with a coordinate axis to use the ultrasonic correction */
 
-/* ---------- 安全：中線 ---------- */
-#define MIDLINE_WARN_MM      150.0   /* 進入此距離開始減速 */
-#define MIDLINE_STOP_MM      40.0    /* 車體任一點離中線小於此值 → 強制停車後退 */
+/* 2026-12-13: USE_COLOR_MIDLINE changed to 0. With the colour sensor connected, it took the edge of the centre circle (or tape on the floor) for the middle line,
+ * changed the axle y to ~900 → axle "too close to the middle line" → safety stopped the robot halfway / before the centre circle. Now we rely on odometry only. */
+/* ---------- Safety: middle line ----------
+ * Changed 2026-12-12: the rules only require "the axle centre must not cross the middle line", the claws may go over. So safety.c now only looks at the axle centre:
+ *   Slow-down line: axle y > MIDLINE_Y_MM − MIDLINE_AXLE_WARN_MM = 850 start slowing down
+ *   Stop line:      axle y > MIDLINE_Y_MM − MIDLINE_AXLE_STOP_MM = 920 → forced stop, reverse MIDLINE_BACKOFF_MM
+ *   The 8 cm is left for odometry error (wheels slip). Can be made smaller once odometry is shown to be accurate. */
+#define MIDLINE_AXLE_WARN_MM 150.0
+#define MIDLINE_AXLE_STOP_MM 80.0
+/* The two below are "not" used by safety: search.c uses them when planning observation points and detour points, keeping the claw tips this far from the middle line (turning in place won't sweep over the middle line) */
+#define MIDLINE_WARN_MM      50.0
+#define MIDLINE_STOP_MM      20.0
 #define MIDLINE_BACKOFF_MM   100.0
 #define BACKOFF_SPEED        300
-#define FRONT_STOP_MM        100.0   /* 前進時超音波讀數小於此值就停（需 > US_MIN_VALID_MM） */
-#define USE_COLOR_MIDLINE    1       /* 用顏色感測器做第二道防線 */
-#define MIDLINE_COLOR        1       /* COL-COLOR: 0無 1黑 2藍 3綠 4黃 5紅 6白 7棕 */
-#define COLOR_PLAUSIBLE_MM   300.0   /* 里程計顯示離中線這麼近才相信顏色判斷，避免誤判場上其他黑線 */
+#define USE_COLOR_MIDLINE    0       /* colour sensor sees the middle line → use it to correct the axle y (the sensor is COLOR_OFFSET_MM in front of the axle, so it always reaches the middle line before the axle) */
+#define MIDLINE_COLOR        1       /* COL-COLOR: 0 none 1 black 2 blue 3 green 4 yellow 5 red 6 white 7 brown */
+#define COLOR_PLAUSIBLE_MM   300.0   /* only trust the colour reading when odometry says the colour sensor is this close to the middle line, to avoid mistaking other black lines on the field */
 
-/* ---------- 夾爪 ---------- */
-#define GRIP_SPEED           400
-#define GRIP_CLOSE_DEG       160     /* 從全開到全閉的角度 */
-#define GRIP_BALL_MARGIN_DEG 25      /* 沒觸碰感測器時：比全閉少這麼多就算夾到球 */
+/* ---------- Gripper (changed on 2026-12-12 to hard-coded angles, no more "turn until stuck" calibration) ----------
+ *   This gripper never gets stuck at the end of its travel (the gears slip and keep spinning), and forcing it fully closed bends the mechanism, so:
+ *     - All angles are measured with "claws fully closed (closed gently by hand, not forced by the motor)" = 0, measured on the EV3 with ./grip_jog.sh.
+ *     - When grabbing it only closes to GRIP_CLOSE_POS (just holding the object), it never turns to 0.
+ *     - Rest position = GRIP_CLOSE_POS: before every ./robot run the claws must be here; the program turns them back here automatically before it ends.
+ *       Exception: when game time runs out (motors locked) or the program crashes they are not turned back → adjust them back with ./grip_jog.sh before the next run.
+ *   Whether something is held: use the ultrasonic sensor (the objects are hollow, the touch sensor may not get pressed; the touch sensor is no longer used for this). */
+#define GRIP_OPEN_POS        2520    /* 2026-12-13 measured: fully open (motor degrees, counted from fully closed). 1800 was not fully open yet, needs 720° more → then the claws block the ultrasonic sensor */
+#define GRIP_CLOSE_POS       690     /* 2026-12-12 measured: position that holds the object (not fully closed, must not close tighter) */
+/* 2026-12-13: when fully open the claws block the ultrasonic sensor (fully open reads a fixed 74 mm, claws at the rest position read 955 = can see ahead).
+ *   1 = when looking for objects and measuring distance the claws stay at the rest position (GRIP_CLOSE_POS), open only just before reaching the object
+ *   0 = old way: open the claws at the start */
+#define GRIP_LOOK_CLOSED     0       /* 2026-12-13 changed back to 0: the claws will be made longer downward, and then the ultrasonic sees them at the rest position → open fully before measuring distance */
+#define GRIP_SPEED           600     /* count/s. 2026-12-13: 900 slips (motor reaches the position, the claws don't follow), 400 is fine; trying 600. If it slips change back to 500 or 400 */
+#define GRIP_RANGE_DEG       ((GRIP_OPEN_POS) > (GRIP_CLOSE_POS) ? (GRIP_OPEN_POS) - (GRIP_CLOSE_POS) \
+                                                                 : (GRIP_CLOSE_POS) - (GRIP_OPEN_POS))
+/* After grabbing, look at several ultrasonic readings in a row (gripper_has_ball). One reading counts as "something there" when:
+ *   ≤ GRIP_US_HAS_MM, or it falls inside GRIP_US_FLAT_LO_MM–GRIP_US_FLAT_HI_MM (false reading of a flat face pressed against it).
+ *   Enough of them (≥ GRIP_US_HITS) = grabbed. How to measure: claws at GRIP_CLOSE_POS, run ./robot sensors and look at raw. */
+#define GRIP_US_HAS_MM       90      /* 2026-12-13 measured (ultrasonic 1 cm higher than the object): cylinder in the claws, close to the sensor but not touching = 58;
+                                      * nothing in the claws = 120 (sees the claws themselves); cylinder outside the claws = 185 → threshold taken between 58 and 120.
+                                      * Old (2026-12-12) measured 2026-12-12 (object pressed against the ultrasonic): cylinder side 78–82, cylinder hollow bottom 82–86, cube hollow face 51, tilted 40;
+                                      * standing cylinder or cube solid face fully pressed against it = 326 (false reading); empty claws = 2550 */
+#define GRIP_US_FLAT_LO_MM   300     /* range of the false reading when a flat solid face is fully pressed against it (measured, always 326). Cost: when a grab fails, something 30–35 cm in front */
+#define GRIP_US_FLAT_HI_MM   350     /* happens to be mistaken for a grab. Add a stop block inside the claws so objects can't touch the sensor, then these two lines can be removed */
+#define GRIP_US_CHECK        0       /* 2026-12-13: 1 = after grabbing, use the ultrasonic to check whether something is held (+ reverse check); 0 = no check, claws closed = grabbed.
+                                      * When the ultrasonic is higher than the object and readings are unstable, use 0 first (downside: can't tell an object from a wall in the claws) */
+#define GRIP_US_SAMPLES      5       /* how many new ultrasonic readings to look at (about one every 50 ms) */
+#define GRIP_US_HITS         3       /* how many of them must be close enough to count as grabbed */
 
-/* ---------- Side striker (left side, swings in a vertical plane like a hockey stick) ----------
- * Geometry measured by the team: arm 9 cm, pivot 8.5 cm to the LEFT of the EV3 left edge,
- * pivot 8 cm BEHIND the EV3 front edge, strike height 2.5 cm, mechanical stop at 30 deg above
- * horizontal (= home, position 0), sweep 90 deg. */
-#define STRIKER_ARM_MM            90.0
-#define EV3_HALF_WIDTH_MM         36.0    /* EV3 brick is 72 mm wide */
-#define STRIKER_PIVOT_LEFT_MM     (EV3_HALF_WIDTH_MM + 85.0)   /* centre line -> pivot, lateral */
-#define STRIKER_PLANE_FORE_MM     (EV3_FRONT_AHEAD_OF_AXLE_MM - 80.0)   /* axle -> strike plane (negative = BEHIND the axle) */
-/* Lateral distance from the robot centre line to the striking face at the moment it touches the object
- * (arm horizontal at contact = pivot + arm length). MEASURE: this decides how far the robot stands from
- * the object. */
-#define STRIKER_CONTACT_LEFT_MM   (STRIKER_PIVOT_LEFT_MM + STRIKER_ARM_MM)
-
-#define LAUNCH_ANGLE_DEG          90      /* total sweep from the home block */
-#define LAUNCH_BRAKE_LEAD_DEG     12      /* start braking this many deg before the end (tune: arm must not slam) */
-#define LAUNCH_MIN_POWER_PCT      20
-#define LAUNCH_HOME_DUTY_PCT      25      /* gentle duty while searching for the home block */
-#define LAUNCH_HOME_MAX_TRAVEL_DEG 140    /* give up homing if the arm moved this far without stalling */
-#define LAUNCH_HOME_HOLD_DEG      3       /* park this far from the block and HOLD (gravity pulls the arm down) */
-#define LAUNCH_RETURN_SPEED       120     /* slow return so the arm does not drag or bump the object */
-#define LAUNCH_STRIKE_TIMEOUT_MS  700
-
-/* Slide distance vs power. {power %, measured slide distance of the object in mm}, ascending.
- * THESE ARE PLACEHOLDERS (d = 1000 * (p/100)^2). Replace with measurements: shoot each power 5 times,
- * average the distance the object slides, type the numbers here. */
-#define LAUNCH_CAL_INIT \
-    {  40,  160.0 }, \
-    {  60,  360.0 }, \
-    {  80,  640.0 }, \
-    { 100, 1000.0 }
-
-/* ---------- Strategy geometry ---------- */
-/* Column used when sending north. It must be inside the opponent's starting area (x 0..300 mm) but the
- * robot has to turn at this x with the striker (about 210 mm from the axle) next to the left fence. */
-#define SEND_COLUMN_X_MM      225.0
-#define SEND_RELEASE_Y_MM     850.0          /* object centre when released before the strike (150 mm from the midline) */
-#define SEND_TARGET_Y_MM      OPP_AREA_Y_CENTER_MM   /* where the object should come to rest */
-#define PLACE_Y_MM            900.0          /* object centre when placed in the central target (our side) */
-
-/* ---------- Blocked / boundary awareness ---------- */
-#define BLOCK_ESCAPE_MS       5000    /* blocked this long (fence, object, opponent) -> back off the other way */
-#define BLOCK_PROGRESS_MM     30.0    /* moving at least this far between two stalls restarts the blocked timer */
-#define ESCAPE_BACKOFF_MM     150.0   /* how far to go the other way */
-#define BLOCK_RETRY_PAUSE_MS  200     /* pause between pushes while waiting for the blocker to clear */
-
-/* ---------- Real-time object detection (ultrasonic sweep, no fixed coordinates) ---------- */
-#define US_CONE_HALF_DEG      12.0    /* half opening angle of the ultrasonic beam (HC/LEGO sonar: roughly 12-15 deg) */
-#define SCAN_RATE_DPS         50.0    /* sweep speed; ~2 deg between two readings at 25 readings/s */
-#define SCAN_MIN_GAP_MM       70.0    /* a reading this much shorter than the fence behind it = something is there */
-#define SCAN_MAX_RANGE_MM     750.0   /* farther echoes are too close to the fence echo to trust; move and look again */
-#define SCAN_CLUSTER_MM       90.0    /* echoes closer together than this belong to the same object */
-#define SCAN_MIN_SAMPLES      2
-#define SCAN_FENCE_MARGIN_MM  40.0    /* ignore echoes this close to a fence (fence corners, noise) */
-#define SCAN_MIDLINE_MARGIN_MM 60.0   /* objects closer to the midline than this are not ours to take */
-#define SCAN_REFINE_MM        250.0   /* re-scan the object from this far in front of the claw before picking it up */
-#define SCAN_REFINE_HALF_DEG  35.0
+/* ---------- Side golf club (launcher.c): changed back to the very first version on 2026-12-12, motor drives the club directly ----------
+ *   Motor angle 0 = ready position: club pulled all the way back (needs a stop block behind; at start-up it turns slowly backwards until stuck to calibrate). Forward = swing forward.
+ *   One strike: turn at LAUNCH_POWER_PCT speed to LAUNCH_ANGLE_DEG → BRAKE → turn slowly back to 0.
+ *   After making the club longer: first test slowly with ./robot launch (lower LAUNCH_POWER_PCT first) to check the full swing does not hit the body or the floor. */
+#define LAUNCH_AUTO_CAL      0       /* 2026-12-13 changed to 0: there is no stop block behind, so auto calibration keeps turning back a full turn and knocks the object away. Before start-up, put the club in the ready position by hand (LAUNCH_HIT_DEG degrees back from the strike point) */
+#define LAUNCH_HOME_SPEED    150     /* reverse speed during calibration (count/s), slow so nothing breaks */
+#define LAUNCH_CAL_TIMEOUT_MS 3000   /* reversed this long without getting stuck → calibration failed (check the stop block, LAUNCHER_DIR) */
+#define LAUNCH_HIT_DEG       90      /* TODO measure: how many degrees from the ready position to "club vertical, just hitting the object". SWING_X/Y_MM are measured at this angle */
+#define LAUNCH_ANGLE_DEG     170     /* TODO measure: where to brake in the swing (must be > LAUNCH_HIT_DEG, and must not hit the body or the floor) */
+#define LAUNCH_POWER_PCT     100     /* swing speed, % of top speed. Force = club head speed: making the club longer works best */
+#define LAUNCH_RETURN_SPEED  200     /* speed back to the ready position (count/s) */
 
 #endif

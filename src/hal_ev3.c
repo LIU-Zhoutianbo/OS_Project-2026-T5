@@ -1,4 +1,4 @@
-/* hal_ev3.c — 真機後端，使用 ev3dev-c (https://github.com/in4lio/ev3dev-c) */
+/* hal_ev3.c — real robot backend, uses ev3dev-c (https://github.com/in4lio/ev3dev-c) */
 #include "hal.h"
 #include "config.h"
 #include "common.h"
@@ -11,8 +11,8 @@
 #include "ev3_tacho.h"
 #include "ev3_sensor.h"
 
-/* ev3dev 透過 sysfs 存取裝置；多個 thread 同時讀寫同一屬性檔可能互相干擾，
- * 所以 HAL 用一把 mutex 序列化所有呼叫（每次呼叫約 0.1–1 ms）。 */
+/* ev3dev accesses the devices through sysfs; several threads reading/writing the same attribute file at the same time can disturb each other,
+ * so the HAL uses one mutex to serialise all calls (each call takes about 0.1–1 ms). */
 static pthread_mutex_t hal_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint8_t msn[MOTOR_COUNT];
@@ -90,19 +90,6 @@ int hal_motor_run_forever(motor_id_t m, int speed)
     return 0;
 }
 
-/* Open-loop duty cycle: the motor gets the full requested power immediately instead of ramping through
- * the speed controller. Used for the striker, where we want the highest possible speed in a short sweep. */
-int hal_motor_run_direct(motor_id_t m, int duty_pct)
-{
-    if (!hal_motor_present(m) || game_is_over()) return -1;
-    duty_pct = clampi(duty_pct * mdir[m], -100, 100);
-    pthread_mutex_lock(&hal_lock);
-    set_tacho_duty_cycle_sp(msn[m], duty_pct);
-    set_tacho_command_inx(msn[m], TACHO_RUN_DIRECT);
-    pthread_mutex_unlock(&hal_lock);
-    return 0;
-}
-
 int hal_motor_run_to_abs(motor_id_t m, int pos, int speed, stop_mode_t end)
 {
     if (!hal_motor_present(m) || game_is_over()) return -1;
@@ -173,7 +160,7 @@ static int read_sensor(sensor_id_t s, int *v)
 
 int hal_gyro_read(int *deg) { return read_sensor(SENSOR_GYRO, deg); }
 
-/* US-DIST-CM 的 value0 單位是 0.1 cm（decimals = 1），也就是 mm */
+/* in US-DIST-CM mode the unit of value0 is 0.1 cm (decimals = 1), which is mm */
 int hal_us_read(int *mm) { return read_sensor(SENSOR_US, mm); }
 
 int hal_color_read(int *c) { return read_sensor(SENSOR_COLOR, c); }
@@ -186,7 +173,7 @@ int hal_touch_read(bool *p)
     return 0;
 }
 
-/* 切換模式會讓 EV3 陀螺儀重新校正零點並把角度歸零。機器人必須完全靜止。 */
+/* Switching modes makes the EV3 gyro recalibrate its zero point and reset the angle to zero. The robot must be completely still. */
 int hal_gyro_recalibrate(void)
 {
     if (!sok[SENSOR_GYRO]) return -1;

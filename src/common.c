@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "common.h"
+#include "config.h"
 
 #include <errno.h>
 #include <sched.h>
@@ -11,6 +12,26 @@ static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t t0_ms;
 
 void common_init(void) { t0_ms = now_ms(); }
+
+double log_time_s(void) { return (now_ms() - t0_ms) / 1000.0; }
+
+field_side_t g_field_side = DEFAULT_FIELD_SIDE;
+
+double field_x(double x_robot1)
+{
+    return g_field_side == SIDE_LEFT ? x_robot1 : FIELD_WIDTH_MM - x_robot1;
+}
+
+double field_theta(double th_robot1)
+{
+    return g_field_side == SIDE_LEFT ? th_robot1 : wrap_deg(180.0 - th_robot1);
+}
+
+const char *field_side_str(void)
+{
+    return g_field_side == SIDE_LEFT ? "LEFT (start area on our left, like Robot 1)"
+                                     : "RIGHT (start area on our right, mirrored)";
+}
 
 uint64_t now_ms(void)
 {

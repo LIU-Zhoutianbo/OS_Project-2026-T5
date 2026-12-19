@@ -1,12 +1,12 @@
-/* actuator.h — 夾爪 / 投射臂共用的馬達小工具 */
+/* actuator.h — small motor helpers shared by the gripper and the launcher arm */
 #ifndef ACTUATOR_H
 #define ACTUATOR_H
 
 #include "hal.h"
 
-/* 以固定速度轉到卡住（撞到機構極限）為止。回傳 0 = 卡住，-1 = 逾時/被中止 */
+/* Turn at a fixed speed until stuck (hits the mechanism's limit). Returns 0 = stuck, -1 = timeout / aborted */
 int motor_run_until_stall(motor_id_t m, int speed, unsigned timeout_ms);
-/* 等 run_to_abs 完成（到位或卡住）。回傳 0 = 到位/停住，-1 = 逾時 */
+/* Wait for run_to_abs to finish (reached the position or stuck). Returns 0 = reached / stopped, -1 = timeout */
 int motor_wait_done(motor_id_t m, int target, unsigned timeout_ms);
 
 #endif

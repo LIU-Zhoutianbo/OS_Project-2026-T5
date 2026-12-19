@@ -6,10 +6,10 @@
 
 #include <stdlib.h>
 
-/* position 模組自己的資料，自己的 mutex（誰擁有資料，誰提供 lock） */
+/* the position module's own data with its own mutex (whoever owns the data provides the lock) */
 static pthread_mutex_t pos_lock = PTHREAD_MUTEX_INITIALIZER;
 static pose_t pose;
-static double heading_cont;   /* 融合後的連續航向 */
+static double heading_cont;   /* continuous fused heading */
 static double heading_off;    /* pose.theta = wrap(heading_cont + heading_off) */
 
 static pthread_t th;
@@ -23,7 +23,7 @@ static void *position_thread(void *arg)
     uint32_t seq = prev.seq;
 
     while (system_running()) {
-        if (!state_wait_sensors(seq, &s, 100)) continue;   /* 阻塞等待新資料，不佔 CPU */
+        if (!state_wait_sensors(seq, &s, 100)) continue;   /* block waiting for new data, uses no CPU */
         seq = s.seq;
 
         double dl = (s.tacho_l - prev.tacho_l) * MM_PER_COUNT;
@@ -44,7 +44,7 @@ static void *position_thread(void *arg)
         heading_cont += dth;
         pose.theta = wrap_deg(heading_cont + heading_off);
         if (dt > 0) {
-            pose.v     += 0.3 * (ds / dt - pose.v);       /* 簡單低通 */
+            pose.v     += 0.3 * (ds / dt - pose.v);       /* simple low-pass filter */
             pose.omega += 0.3 * (dth / dt - pose.omega);
         }
         pose.t_ms = s.t_ms;
@@ -83,7 +83,7 @@ void position_set(double x, double y, double theta_deg)
     pthread_mutex_lock(&pos_lock);
     pose.x = x;
     pose.y = y;
-    heading_off = theta_deg - heading_cont;   /* 只改偏移，heading_cont 保持連續 → 進行中的轉彎不受影響 */
+    heading_off = theta_deg - heading_cont;   /* only change the offset, heading_cont stays continuous → a turn in progress is not affected */
     pose.theta = wrap_deg(theta_deg);
     pthread_mutex_unlock(&pos_lock);
 }
@@ -105,11 +105,11 @@ double position_heading_cont(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 撞牆校正：車頭背對牆 → 慢速倒車直到輪子卡住 → 多推一下讓車尾貼平
- *          → 航向就是牆的法線方向，一個座標 = 牆 + ROBOT_BACK_MM          */
+/* Wall alignment: back facing the wall → reverse slowly until the wheels are stuck → push a bit more so the rear sits flat
+ *          → the heading is the wall's normal direction, one coordinate = wall + ROBOT_BACK_MM          */
 int position_align_wall(wall_t w)
 {
-    double face;          /* 背對牆時車頭的方向 */
+    double face;          /* direction of the front when the back faces the wall */
     switch (w) {
     case WALL_SOUTH: face = 90.0;  break;
     case WALL_WEST:  face = 0.0;   break;
@@ -118,16 +118,35 @@ int position_align_wall(wall_t w)
     }
     if (move_turn_to(face, TURN_MAX_SPEED) != MOVE_OK) return -1;
 
-    move_result_t r = move_until_stall(-200, 6000, 1500.0);
-    if (r != MOVE_OK) {
-        LOG("position", "wall align: no wall found (%s)", move_result_str(r));
+    /* 2026-12-12 measured: when the rear pushes against the wall the wheels slip on the floor and the tacho keeps counting → it never gets "stuck",
+     * it spins until the timeout, and the odometry thinks the robot keeps reversing (tens of cm too many, then every coordinate is wrong → hits walls).
+     * So reverse at most "the rear-to-wall distance from the current position + ALIGN_EXTRA_MM": normally the rear touches the wall long before,
+     * the extra is only a little slipping; after reversing that far, assume it touches the wall (stopped = stuck, full distance reversed = also touching). */
+    pose_t p0;
+    position_get(&p0);
+    double to_wall = w == WALL_SOUTH ? p0.y - ROBOT_BACK_MM
+                   : w == WALL_WEST  ? p0.x - ROBOT_BACK_MM
+                   :                   FIELD_WIDTH_MM - ROBOT_BACK_MM - p0.x;
+    if (to_wall < 0) to_wall = 0;
+    sensor_snapshot_t ts;
+    state_get_sensors(&ts);
+    bool use_touch = REAR_TOUCH && ts.touch_ok;   /* touch sensor at the rear: pressed = touching the wall */
+    move_result_t r = use_touch ? move_until_touch(-200, 4000, to_wall + ALIGN_EXTRA_MM)
+                                : move_until_stall(-200, 4000, to_wall + ALIGN_EXTRA_MM);
+    if (r != MOVE_OK && r != MOVE_TIMEOUT) {
+        LOG("position", "wall align: aborted (%s)", move_result_str(r));
         return -1;
     }
-    /* 已貼牆，再輕推 300ms 讓兩輪都靠上 */
+    if (r == MOVE_TIMEOUT)
+        LOG("position", "wall align: backed %.0f mm, %s -- assume touching the wall",
+            to_wall + ALIGN_EXTRA_MM, use_touch ? "rear touch sensor never pressed (check it)" : "no clean stall (wheels slipping?)");
+    else
+        LOG("position", "wall align: %s", use_touch ? "rear touch sensor pressed" : "stalled against the wall");
+    /* touching the wall, push gently for 300 ms more so both wheels are against it */
     drive_set(-120, -120);
     sleep_ms(300);
     drive_stop(STOP_BRAKE);
-    sleep_ms(150);   /* 等陀螺儀穩定 */
+    sleep_ms(150);   /* wait for the gyro to settle */
 
     pose_t p;
     position_get(&p);
@@ -139,10 +158,9 @@ int position_align_wall(wall_t w)
     position_get(&p);
     LOG("position", "wall align done -> x=%.1f y=%.1f th=%.1f", p.x, p.y, p.theta);
 
-    /* Leave the wall: when turning in place the rear corner sweeps a circle of radius
-     * sqrt(BACK^2 + side^2). The striker side is wide (ROBOT_LEFT_MM), so use the wider side. */
-    double side = fmax(ROBOT_LEFT_MM, ROBOT_RIGHT_MM);
-    double clear = sqrt(ROBOT_BACK_MM * ROBOT_BACK_MM + side * side) - ROBOT_BACK_MM + 20.0;
+    /* move away from the wall: when turning in place the rear corner's turning radius = sqrt(BACK² + HALF_WIDTH²); it must be further from the wall than that to turn */
+    double clear = sqrt(ROBOT_BACK_MM * ROBOT_BACK_MM + ROBOT_HALF_WIDTH_MM * ROBOT_HALF_WIDTH_MM)
+                   - ROBOT_BACK_MM + 20.0;
     move_straight(clear, 200);
     return 0;
 }
@@ -153,8 +171,8 @@ static int cmp_double(const void *a, const void *b)
     return (d > 0) - (d < 0);
 }
 
-/* 超音波校正：車頭大致對齊 0/90/180/-90 時，用前方牆距修正 x 或 y。
- * 取 5 次讀值中位數去雜訊；與預期差超過 US_GATE_MM 就拒絕（可能是看到球或對手）。 */
+/* Ultrasonic correction: when the front is roughly aligned with 0/90/180/-90, use the distance to the wall in front to correct x or y.
+ * Take the median of 5 readings to remove noise; reject if it differs from the expected value by more than US_GATE_MM (it may be seeing a ball or the opponent). */
 int position_us_correct(double gain, double *applied_mm)
 {
     double samples[5];
@@ -165,7 +183,7 @@ int position_us_correct(double gain, double *applied_mm)
         sensor_snapshot_t s;
         if (!state_wait_sensors(seq, &s, 50)) continue;
         seq = s.seq;
-        if (k++ % US_READ_EVERY) continue;          /* 超音波每 US_READ_EVERY 筆才更新一次 */
+        if (k++ % US_READ_EVERY) continue;          /* the ultrasonic only updates once every US_READ_EVERY snapshots */
         if (s.us_mm > 0) samples[n++] = s.us_mm;
     }
     if (n < 3) return -1;
@@ -176,20 +194,20 @@ int position_us_correct(double gain, double *applied_mm)
     position_get(&p);
     double th = p.theta, est, expected;
     char axis;
-    if (fabs(wrap_deg(th - 0)) < AXIS_ALIGN_TOL_DEG) {           /* 朝東牆 */
+    if (fabs(wrap_deg(th - 0)) < AXIS_ALIGN_TOL_DEG) {           /* facing the east wall */
         axis = 'x'; expected = FIELD_WIDTH_MM - (p.x + US_OFFSET_MM);
         est = FIELD_WIDTH_MM - US_OFFSET_MM - meas;
-    } else if (fabs(wrap_deg(th - 180)) < AXIS_ALIGN_TOL_DEG) {  /* 朝西牆 */
+    } else if (fabs(wrap_deg(th - 180)) < AXIS_ALIGN_TOL_DEG) {  /* facing the west wall */
         axis = 'x'; expected = p.x - US_OFFSET_MM;
         est = meas + US_OFFSET_MM;
-    } else if (fabs(wrap_deg(th + 90)) < AXIS_ALIGN_TOL_DEG) {   /* 朝南牆（底線） */
+    } else if (fabs(wrap_deg(th + 90)) < AXIS_ALIGN_TOL_DEG) {   /* facing the south wall (back line) */
         axis = 'y'; expected = p.y - US_OFFSET_MM;
         est = meas + US_OFFSET_MM;
-    } else if (fabs(wrap_deg(th - 90)) < AXIS_ALIGN_TOL_DEG) {   /* 朝北：看到的是對方底線牆 */
+    } else if (fabs(wrap_deg(th - 90)) < AXIS_ALIGN_TOL_DEG) {   /* facing north: it sees the opponent's back wall */
         axis = 'y'; expected = FIELD_LENGTH_MM - (p.y + US_OFFSET_MM);
         est = FIELD_LENGTH_MM - US_OFFSET_MM - meas;
     } else {
-        return -2;   /* 沒對齊座標軸 */
+        return -2;   /* not aligned with a coordinate axis */
     }
     if (fabs(meas - expected) > US_GATE_MM) {
         LOG("position", "US reject: measured %.0f, expected %.0f", meas, expected);

@@ -1,14 +1,14 @@
 /*
- * safety.h — 兩個安全 thread
+ * safety.h — two safety threads
  *
- * 1) midline thread（最高優先權）每 SAFETY_PERIOD_MS 檢查：
- *      - 用估計位姿算出車體四角，取最靠近中線的一點
- *      - 進入 MIDLINE_WARN_MM：回報減速比例給 movement（safety_speed_scale）
- *      - 進入 MIDLINE_STOP_MM 且正在靠近：接管馬達 → 煞車 → 往遠離中線方向退 MIDLINE_BACKOFF_MM
- *      - 顏色感測器看到中線顏色（第二道防線，里程計誤差大時仍有效），並順便用它校正 y
+ * 1) midline thread (highest priority) checks every SAFETY_PERIOD_MS:
+ *      - 2026-12-12: the rules only say "the axle centre must not cross the middle line", so it only looks at the estimated axle centre y (the claws may go over the line)
+ *      - axle enters the slow-down zone (MIDLINE_AXLE_WARN_MM): reports a slow-down factor to movement (safety_speed_scale)
+ *      - axle reaches the stop line (MIDLINE_AXLE_STOP_MM) and is still getting closer: takes over the motors → brakes → reverses MIDLINE_BACKOFF_MM away from the middle line
+ *      - colour sensor (in front of the axle) sees the middle line → works back to the axle's y and corrects the odometry error
  *
- * 2) game timer thread：pthread_cond_timedwait 等到 3 分鐘，時間到就
- *      設定 game_over 旗標 → 接管馬達 → 停止所有馬達。之後 HAL 拒絕任何 run 指令。
+ * 2) game timer thread: waits 3 minutes with pthread_cond_timedwait; when time is up it
+ *      sets the game_over flag → takes over the motors → stops all motors. After that the HAL refuses every run command.
  */
 #ifndef SAFETY_H
 #define SAFETY_H
@@ -17,7 +17,7 @@
 
 int    safety_start(bool midline_enabled);
 void   safety_stop(void);
-double safety_speed_scale(int dir);   /* dir = +1 前進 / -1 倒車，回傳 0.25..1.0 */
+double safety_speed_scale(int dir);   /* dir = +1 forward / -1 reverse, returns 0.25..1.0 */
 int    safety_violation_count(void);
 
 int  game_timer_start(int seconds);

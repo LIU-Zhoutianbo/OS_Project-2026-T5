@@ -1,11 +1,11 @@
 /*
- * robot_state.h — thread 之間的共享狀態
+ * robot_state.h — state shared between threads
  *
- *  - sensors thread 是 sensor_snapshot_t 唯一的寫入者 (producer)
- *  - position / safety / movement 是讀取者 (consumer)
- *  - 用一把 mutex 保護整個 snapshot（一次複製整包，保證讀到的是同一時間點的一致資料）
- *  - 用 condition variable 通知「有新資料了」，position thread 不用忙等 (busy wait)
- *  - 全域旗標（比賽結束 / 程式關閉）用 C11 atomic，任何 thread 都能無鎖讀取
+ *  - the sensors thread is the only writer (producer) of sensor_snapshot_t
+ *  - position / safety / movement are the readers (consumers)
+ *  - one mutex protects the whole snapshot (the whole package is copied at once, so a reader always gets consistent data from the same moment)
+ *  - a condition variable signals "new data is here", so the position thread doesn't need to busy wait
+ *  - global flags (game over / program shutting down) use C11 atomics, so any thread can read them without a lock
  */
 #ifndef ROBOT_STATE_H
 #define ROBOT_STATE_H
@@ -15,12 +15,14 @@
 
 typedef struct {
     uint64_t t_ms;
-    uint32_t seq;            /* 每次更新 +1 */
-    int      tacho_l;        /* 已套用方向，前進為正 */
+    uint32_t seq;            /* +1 on every update */
+    int      tacho_l;        /* direction already applied, forward is positive */
     int      tacho_r;
-    double   gyro_deg;       /* 已轉成逆時針為正，連續不 wrap */
-    double   gyro_rate_dps;  /* 濾波後的角速度 */
-    double   us_mm;          /* < 0 表示無效 */
+    double   gyro_deg;       /* already converted to counter-clockwise positive, continuous (not wrapped) */
+    double   gyro_rate_dps;  /* filtered angular speed */
+    double   us_mm;          /* < 0 means invalid (too close and too far both count as invalid; used for position correction) */
+    int      us_raw_mm;      /* raw ultrasonic reading, not filtered (used by the gripper to check if something is held: very close when the object is in the claws); < 0 = can't read */
+    uint32_t us_seq;         /* +1 on every ultrasonic read (the ultrasonic is slower than the snapshot; use this to tell whether the reading is new) */
     int      color;
     bool     touch;
     bool     gyro_ok, us_ok, color_ok, touch_ok;
@@ -29,14 +31,14 @@ typedef struct {
 void state_init(void);
 void state_publish_sensors(const sensor_snapshot_t *s);
 void state_get_sensors(sensor_snapshot_t *out);
-/* 等到 seq != last_seq 或逾時；回傳 true 表示拿到新資料 */
+/* wait until seq != last_seq or timeout; returns true if new data was received */
 bool state_wait_sensors(uint32_t last_seq, sensor_snapshot_t *out, unsigned timeout_ms);
 void state_wake_all(void);
 
-/* ---- 全域旗標 ---- */
-bool system_running(void);          /* false = Ctrl-C / 程式要結束了 */
-void system_request_shutdown(void); /* async-signal-safe，可在 signal handler 呼叫 */
-bool game_is_over(void);            /* 3 分鐘到 */
+/* ---- Global flags ---- */
+bool system_running(void);          /* false = Ctrl-C / the program is about to end */
+void system_request_shutdown(void); /* async-signal-safe, can be called from a signal handler */
+bool game_is_over(void);            /* 3 minutes are up */
 void game_set_over(void);
 
 #endif

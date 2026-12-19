@@ -1,17 +1,17 @@
 /*
- * sensors.h — 感測器讀取 thread
+ * sensors.h — sensor reading thread
  *
- * 一個 thread 以 SENSOR_PERIOD_MS (100 Hz) 讀取全部感測器與兩個驅動輪 tacho，
- * 打包成 sensor_snapshot_t 用 mutex 寫入共享狀態 (robot_state)，
- * 再 broadcast condition variable 通知 position thread。
- * 其他模組不直接讀硬體，只讀 snapshot → 只有一個 thread 碰感測器，沒有競爭。
+ * One thread reads all sensors and the two drive wheel tachos every SENSOR_PERIOD_MS (100 Hz),
+ * packs them into a sensor_snapshot_t and writes it to the shared state (robot_state) under a mutex,
+ * then broadcasts a condition variable to notify the position thread.
+ * Other modules never read the hardware directly, only the snapshot → only one thread touches the sensors, so there is no contention.
  */
 #ifndef SENSORS_H
 #define SENSORS_H
 
 #include "robot_state.h"
 
-int  sensors_start(void);   /* 先校正陀螺儀（機器人要靜止），再啟動 thread */
+int  sensors_start(void);   /* first calibrate the gyro (the robot must stand still), then start the thread */
 void sensors_stop(void);    /* join thread */
 void sensors_print(const sensor_snapshot_t *s);
 

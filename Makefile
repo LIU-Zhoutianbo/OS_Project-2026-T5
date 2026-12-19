@@ -1,16 +1,17 @@
-# 用法：
-#   make SIM=1               在筆電上編譯模擬版 → ./robot_sim
-#   make                     在 EV3 上（或 ev3dev cross-compile docker）編譯真機版 → ./robot
-#   make EV3DEV_C=/path/to/ev3dev-c CC=arm-linux-gnueabi-gcc   交叉編譯
+# Usage:
+#   make SIM=1               build the simulator version on the laptop → ./robot_sim
+#   make                     build the real robot version on the EV3 (or in the ev3dev cross-compile docker) → ./robot
+#   make EV3DEV_C=/path/to/ev3dev-c CC=arm-linux-gnueabi-gcc   cross-compile
 #
-# ev3dev-c 需先編好：cd ev3dev-c/source/ev3 && make   (產生 ev3dev-c/lib/libev3dev-c.a)
+# ev3dev-c must be built first: cd ev3dev-c/source/ev3 && make   (creates ev3dev-c/lib/libev3dev-c.a)
 
 CC = gcc
 CFLAGS  += -std=gnu11 -O2 -Wall -Wextra -Iinclude -pthread
 LDLIBS  += -lm -pthread
 
 SRC = src/common.c src/robot_state.c src/actuator.c src/sensors.c src/position.c \
-      src/movement.c src/objects.c src/gripper.c src/launcher.c src/safety.c src/main.c
+      src/movement.c src/gripper.c src/launcher.c src/safety.c src/search.c src/main.c
+
 ifeq ($(SIM),1)
   SRC    += src/hal_sim.c
   TARGET  = robot_sim

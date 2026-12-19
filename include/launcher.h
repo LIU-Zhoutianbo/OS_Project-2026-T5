@@ -1,24 +1,20 @@
 /*
- * launcher.h — side striker (motor on Output D, mounted on the robot's LEFT side)
+ * launcher.h — side golf club (Output D), changed back to the very first version on 2026-12-12: the motor swings the club directly
  *
- * The arm rests against a mechanical block 30 deg above horizontal (= home, position 0) and sweeps
- * LAUNCH_ANGLE_DEG toward the ground. It hits a game piece at ~2.5 cm height so that the piece slides
- * away like an ice-hockey puck. All that matters is the speed of the arm when it touches the piece:
+ * (The rubber band + blocker version from 12-11 is no longer used; to get it back, look in the git history or the design documents before report/2026-12-11)
  *
- *   - the sweep is driven OPEN LOOP at the requested duty (no speed controller ramp = fastest start);
- *   - the brake is applied LAUNCH_BRAKE_LEAD_DEG before the end of the sweep (the piece has already
- *     been hit by then), then the arm returns slowly to the home block and is held there.
- *
- * Positive motor direction = sweeping out (LAUNCHER_DIR in config.h fixes the sign).
+ * Mechanism: the club is mounted directly on the motor shaft, on the left side of the robot.
+ * Motor angle: 0 = ready position = club pulled all the way back (at start-up it turns slowly backwards until stuck to calibrate, or it is placed by hand when LAUNCH_AUTO_CAL = 0).
+ *           Forward turn = swing forward. At LAUNCH_HIT_DEG the club is vertical and hits the object, at LAUNCH_ANGLE_DEG it brakes, then it turns slowly back to 0.
+ * Force: club head speed ≈ motor angular speed × club length → make the club longer, use top speed (LAUNCH_POWER_PCT = 100), keep the battery fully charged.
+ *       The further back it is pulled (the further the ready position is from vertical), the longer it has to speed up before hitting the object.
  */
 #ifndef LAUNCHER_H
 #define LAUNCHER_H
 
-int    launcher_init(void);                    /* find the home block gently, position 0, hold; 0 = OK */
-int    launcher_strike(int power_pct);         /* sweep + brake + slow return; 0 = OK */
-int    launcher_reload(void);                  /* slow return to home (called by launcher_strike) */
-double launcher_last_peak_dps(void);           /* peak arm speed of the last strike, deg/s */
-double launcher_tip_speed_mps(double peak_dps);/* arm tip speed for a given angular speed */
-int    launcher_power_for_distance(double mm); /* power % that makes the piece slide about mm (LAUNCH_CAL_INIT table) */
+int launcher_init(void);             /* calibrate: ready position = 0 */
+int launcher_fire(int power_pct);    /* swing once + pull back */
+int launcher_reload(void);           /* pull back to the ready position */
+int launcher_shoot(int power_pct);   /* for the game: the object must already be in front of the club head (parking spot 2), = launcher_fire() */
 
 #endif

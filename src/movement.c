@@ -1,8 +1,6 @@
 #include "movement.h"
 #include "position.h"
-#include "outline.h"
 #include "safety.h"
-#include "gripper.h"
 #include "robot_state.h"
 #include "config.h"
 #include "common.h"
@@ -12,13 +10,10 @@
 
 static pthread_mutex_t drive_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int override_depth = 0;   /* >0 表示 safety / timer 接管中（可巢狀） */
-static atomic_bool front_guard = true;  /* 前進時用超音波防撞；靠近物體要夾取時關掉 */
-
-void move_set_front_guard(bool on) { atomic_store(&front_guard, on); }
 
 const char *move_result_str(move_result_t r)
 {
-    static const char *n[] = { "OK", "ABORT_SAFETY", "ABORT_GAMEOVER", "STALLED", "TIMEOUT", "BLOCKED", "ERROR" };
+    static const char *n[] = { "OK", "ABORT_SAFETY", "ABORT_GAMEOVER", "STALLED", "TIMEOUT", "ERROR" };
     return (unsigned)r < sizeof n / sizeof n[0] ? n[r] : "?";
 }
 
@@ -115,18 +110,6 @@ move_result_t move_straight(double mm, int max_speed)
 
         state_get_sensors(&s);
         uint64_t now = now_ms();
-
-        /* rear bumper: only meaningful while reversing */
-        if (dir < 0 && s.touch_ok && s.touch) {
-            LOG("move", "rear bumper pressed, stop reversing");
-            return finish(MOVE_STALLED);
-        }
-        /* front guard: ultrasonic is the only front protection now */
-        if (dir > 0 && atomic_load(&front_guard) && s.us_mm > 0 && s.us_mm < FRONT_STOP_MM) {
-            LOG("move", "front obstacle at %.0f mm, stop", s.us_mm);
-            return finish(MOVE_STALLED);
-        }
-
         double done = dir * ((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT;
         double remain = target - done;
         if (remain <= STRAIGHT_TOL_MM) break;
@@ -155,112 +138,6 @@ move_result_t move_straight(double mm, int max_speed)
         periodic_wait(&next, CONTROL_PERIOD_MS);
     }
     return finish(MOVE_OK);
-}
-
-/* ---------------- fence-aware turning ----------------
- * The robot is T-shaped (striker wing on the left), so turning in place close to a fence can swing a
- * corner through it. Check the swept outline and, if the short way is blocked while the long way round
- * is free, take the long way. */
-#define TURN_FENCE_MARGIN_MM 5.0
-
-/* outline vertices (fore, left); while an object is held the closed claw tip is one more vertex */
-static int outline_n(void) { return ROBOT_OUTLINE_N + (gripper_has_ball() ? 1 : 0); }
-static void outline_pt(int i, double *f, double *l)
-{
-    if (i < ROBOT_OUTLINE_N) { *f = ROBOT_OUTLINE[i][0]; *l = ROBOT_OUTLINE[i][1]; }
-    else { *f = ROBOT_FRONT_MM; *l = 0; }
-}
-
-static bool turn_is_clear(const pose_t *p, double deg)
-{
-    const int n = outline_n();
-    const int steps = (int)(fabs(deg) / 3.0) + 1;
-    for (int s = 1; s <= steps; s++) {
-        double th = DEG2RAD(p->theta + deg * s / steps), c = cos(th), sn = sin(th);
-        for (int i = 0; i < n; i++) {
-            double f, l;
-            outline_pt(i, &f, &l);
-            double wx = p->x + f * c - l * sn;
-            double wy = p->y + f * sn + l * c;
-            if (wx < TURN_FENCE_MARGIN_MM || wx > FIELD_WIDTH_MM - TURN_FENCE_MARGIN_MM ||
-                wy < TURN_FENCE_MARGIN_MM || wy > FIELD_LENGTH_MM - TURN_FENCE_MARGIN_MM) return false;
-        }
-    }
-    return true;
-}
-
-static double fence_safe_turn(double deg)
-{
-    if (fabs(deg) < 1.0) return deg;
-    pose_t p;
-    position_get(&p);
-    if (turn_is_clear(&p, deg)) return deg;
-    double other = deg > 0 ? deg - 360.0 : deg + 360.0;
-    if (turn_is_clear(&p, other)) {
-        LOG("move", "turn %.0f deg would swing a corner into a fence, turning %.0f deg the other way", deg, other);
-        return other;
-    }
-    LOG("move", "WARNING: turn %.0f deg may touch a fence (the other way too)", deg);
-    return deg;
-}
-
-bool move_turn_clear(double deg)
-{
-    pose_t p;
-    position_get(&p);
-    return turn_is_clear(&p, deg);
-}
-
-/* ---------------- blocked / boundary awareness ---------------- */
-
-/* Is any point of the outline within margin of a fence? */
-static bool near_fence(const pose_t *p, double margin)
-{
-    double th = DEG2RAD(p->theta), c = cos(th), sn = sin(th);
-    for (int i = 0; i < outline_n(); i++) {
-        double f, l;
-        outline_pt(i, &f, &l);
-        double wx = p->x + f * c - l * sn;
-        double wy = p->y + f * sn + l * c;
-        if (wx < margin || wx > FIELD_WIDTH_MM - margin || wy < margin || wy > FIELD_LENGTH_MM - margin) return true;
-    }
-    return false;
-}
-
-move_result_t move_straight_escape(double mm, int max_speed)
-{
-    if (fabs(mm) < STRAIGHT_TOL_MM) return MOVE_OK;
-    const int dir = mm > 0 ? 1 : -1;
-    double remaining = fabs(mm);
-    uint64_t blocked_since = 0;
-
-    for (;;) {
-        pose_t a, b;
-        position_get(&a);
-        move_result_t r = move_straight(dir * remaining, max_speed);
-        if (r != MOVE_STALLED) return r;                 /* done, or aborted by safety / game over */
-
-        position_get(&b);
-        double th = DEG2RAD(a.theta);
-        double moved = dir * ((b.x - a.x) * cos(th) + (b.y - a.y) * sin(th));
-        if (moved > 0) remaining -= moved;
-        if (remaining < STRAIGHT_TOL_MM) return MOVE_OK;
-
-        uint64_t now = now_ms();
-        if (moved > BLOCK_PROGRESS_MM) blocked_since = 0;   /* real progress: start counting again */
-        if (blocked_since == 0) blocked_since = now;
-
-        if (now - blocked_since >= BLOCK_ESCAPE_MS) {
-            bool fence = near_fence(&b, 45.0);
-            LOG("move", "blocked %s for %u s by %s at x=%.0f y=%.0f - backing off %.0f mm the other way",
-                dir > 0 ? "forward" : "backward", BLOCK_ESCAPE_MS / 1000,
-                fence ? "a fence (boundary)" : "an obstacle", b.x, b.y, ESCAPE_BACKOFF_MM);
-            move_result_t e = move_straight(-dir * ESCAPE_BACKOFF_MM, max_speed);
-            if (e == MOVE_ABORT_GAMEOVER || e == MOVE_ABORT_SAFETY) return e;
-            return MOVE_BLOCKED;
-        }
-        sleep_ms(BLOCK_RETRY_PAUSE_MS);                  /* maybe it moves away (opponent); push again */
-    }
 }
 
 /* ---------------- 原地轉 ---------------- */
@@ -309,7 +186,7 @@ move_result_t move_turn_to(double abs_deg, int max_speed)
 {
     pose_t p;
     position_get(&p);
-    return move_turn(fence_safe_turn(wrap_deg(abs_deg - p.theta)), max_speed);
+    return move_turn(wrap_deg(abs_deg - p.theta), max_speed);
 }
 
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse)
@@ -325,12 +202,35 @@ move_result_t move_goto(double x, double y, int speed, bool allow_reverse)
         turn = wrap_deg(turn + 180.0);
         dist = -dist;
     }
-    move_result_t r = move_turn(fence_safe_turn(turn), TURN_MAX_SPEED);
+    move_result_t r = move_turn(turn, TURN_MAX_SPEED);
     if (r != MOVE_OK) return r;
-    return move_straight_escape(dist, speed);
+    return move_straight(dist, speed);
 }
 
 /* 等速前進/倒車直到卡住（撞牆）。卡住 = 成功 */
+/* 2026-12-12：車尾裝觸碰感測器，倒車撞牆時「按下去」才算碰到牆。
+ * 比看 tacho 停住可靠：輪子在地上打滑時 tacho 會一直跑，永遠等不到卡住。 */
+move_result_t move_until_touch(int speed, unsigned timeout_ms, double max_mm)
+{
+    sensor_snapshot_t s;
+    state_get_sensors(&s);
+    const int l0 = s.tacho_l, r0 = s.tacho_r;
+    const uint64_t t0 = now_ms();
+    struct timespec next;
+    periodic_init(&next);
+
+    for (;;) {
+        move_result_t a = check_abort();
+        if (a != MOVE_OK) return finish(a);
+        state_get_sensors(&s);
+        if (s.touch_ok && s.touch) return finish(MOVE_OK);             /* 碰到牆了 */
+        if (drive_set(speed, speed) != 0) return finish(MOVE_ERROR);
+        double done = fabs(((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT);
+        if (done > max_mm || now_ms() - t0 > timeout_ms) return finish(MOVE_TIMEOUT);
+        periodic_wait(&next, CONTROL_PERIOD_MS);
+    }
+}
+
 move_result_t move_until_stall(int speed, unsigned timeout_ms, double max_mm)
 {
     sensor_snapshot_t s;
@@ -349,7 +249,6 @@ move_result_t move_until_stall(int speed, unsigned timeout_ms, double max_mm)
 
         state_get_sensors(&s);
         uint64_t now = now_ms();
-        if (speed < 0 && s.touch_ok && s.touch) return finish(MOVE_OK);   /* rear bumper hit the wall */
         double done = fabs(((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT);
         if (done - progress_mm > 2.0) { progress_mm = done; progress_t = now; }
         else if (now - t0 > 300 && now - progress_t > 250) return finish(MOVE_OK);   /* 卡住了 */
