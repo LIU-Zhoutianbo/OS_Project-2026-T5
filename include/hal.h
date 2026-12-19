@@ -28,6 +28,7 @@ bool hal_sensor_present(sensor_id_t s);
 
 int  hal_motor_run_forever(motor_id_t m, int speed);                          /* count/s */
 int  hal_motor_run_to_abs(motor_id_t m, int pos, int speed, stop_mode_t end);
+int  hal_motor_run_direct(motor_id_t m, int duty_pct);                      /* 2026-12-19: raw power -100..100 %, no speed regulation (fastest start) */
 int  hal_motor_stop(motor_id_t m, stop_mode_t mode);
 int  hal_motor_get_pos(motor_id_t m, int *pos);
 int  hal_motor_reset_pos(motor_id_t m, int pos);

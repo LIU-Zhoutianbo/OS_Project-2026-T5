@@ -17,7 +17,15 @@ static bool        mid_enabled;
 static atomic_int  violations;
 /* 2026-12-12: the rules only say the axle centre must not cross the middle line (the claws may), so only the estimated axle centre y is checked.
  * Returns how far the axle centre still is from the middle line (mm, smaller = more dangerous). */
-static double axle_to_midline(const pose_t *p) { return MIDLINE_Y_MM - p->y; }
+/* 2026-12-19 (Felix): the outer edge of the wheels must not touch the middle line either. How far the wheels reach toward the line
+ * depends on the heading: facing the line = wheel radius (28 mm), side-on = half the outer wheel width (WHEEL_OUTER_HALF_MM).
+ * So this now returns the distance from the nearest wheel edge to the middle line (the name is kept). */
+static double axle_to_midline(const pose_t *p)
+{
+    double th = DEG2RAD(p->theta);
+    double reach = fabs(sin(th)) * WHEEL_DIAMETER_MM / 2.0 + fabs(cos(th)) * WHEEL_OUTER_HALF_MM;
+    return MIDLINE_Y_MM - p->y - reach;
+}
 
 double safety_speed_scale(int dir)
 {

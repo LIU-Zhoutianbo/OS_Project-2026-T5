@@ -57,10 +57,39 @@ int launcher_fire(int power_pct)
     pthread_mutex_lock(&launch_lock);
     uint64_t t0 = now_ms();
     /* finish with BRAKE: after hitting the object the club stops at once, and doesn't keep turning into the robot body */
-    int rc = hal_motor_run_to_abs(MOTOR_LAUNCHER, LAUNCH_ANGLE_DEG, speed, STOP_BRAKE);
-    if (rc == 0) rc = motor_wait_done(MOTOR_LAUNCHER, LAUNCH_ANGLE_DEG, 1000);
-    hal_motor_stop(MOTOR_LAUNCHER, STOP_BRAKE);
-    int pos = 0;
+    int rc, pos = 0;
+    if (LAUNCH_DIRECT) {
+        /* 2026-12-19: full raw power (no speed regulation): the regulated run took 425 ms for 173° and hit too softly.
+         * Brake already at LAUNCH_DIRECT_BRAKE_DEG, because the club overshoots more at this speed */
+        /* 2026-12-19: wind up first (pull the club further back), so it has more angle to speed up before it reaches the object */
+        if (LAUNCH_WINDUP_DEG > 0) {
+            hal_motor_run_to_abs(MOTOR_LAUNCHER, -LAUNCH_WINDUP_DEG, LAUNCH_RETURN_SPEED, STOP_HOLD);
+            motor_wait_done(MOTOR_LAUNCHER, -LAUNCH_WINDUP_DEG, 1500);
+            sleep_ms(100);
+            t0 = now_ms();
+        }
+        rc = hal_motor_run_direct(MOTOR_LAUNCHER, power_pct);
+        int last_pos = -LAUNCH_WINDUP_DEG; uint64_t last_move = now_ms(), t_hit = 0;
+        while (rc == 0) {
+            if (hal_motor_get_pos(MOTOR_LAUNCHER, &pos) == 0) {
+                if (!t_hit && pos >= LAUNCH_HIT_DEG) t_hit = now_ms();
+                if (pos >= LAUNCH_DIRECT_BRAKE_DEG) break;
+                if (pos > last_pos + 2) { last_pos = pos; last_move = now_ms(); }
+            }
+            /* blocked (object jammed, club stuck): don't keep pushing at full power, it strains the gears */
+            if (now_ms() - last_move > 200) { LOG("launcher", "club blocked at %d deg, stop pushing", pos); rc = -1; break; }
+            if (now_ms() - t0 > 1000) { rc = -1; break; }
+            sleep_ms(2);
+        }
+        hal_motor_stop(MOTOR_LAUNCHER, STOP_BRAKE);
+        if (t_hit) LOG("launcher", "swing: from -%d to the hit angle %d deg in %llu ms (avg %.0f deg/s)", LAUNCH_WINDUP_DEG, LAUNCH_HIT_DEG,
+                       (unsigned long long)(t_hit - t0), (LAUNCH_HIT_DEG + LAUNCH_WINDUP_DEG) * 1000.0 / (double)(t_hit - t0 + 1));
+        sleep_ms(100);
+    } else {
+        rc = hal_motor_run_to_abs(MOTOR_LAUNCHER, LAUNCH_ANGLE_DEG, speed, STOP_BRAKE);
+        if (rc == 0) rc = motor_wait_done(MOTOR_LAUNCHER, LAUNCH_ANGLE_DEG, 1000);
+        hal_motor_stop(MOTOR_LAUNCHER, STOP_BRAKE);
+    }
     hal_motor_get_pos(MOTOR_LAUNCHER, &pos);
     LOG("launcher", "fired at %d%% (%d count/s) in %llu ms, stopped at %d deg%s", power_pct, speed,
         (unsigned long long)(now_ms() - t0), pos, pos < LAUNCH_HIT_DEG ? " -- did NOT reach the hit angle (blocked?)" : "");

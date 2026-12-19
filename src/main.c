@@ -64,13 +64,16 @@ static move_result_t place_object(bool go_to_spot, double *hd_out, double *ox_ou
     double h;
 
     if (go_to_spot) {
-        /* drive the axle to (PLACE_AXLE_X, PLACE_AXLE_Y) (changed to (250, 760) on 2026-12-12) */
-        r = search_goto(FX(PLACE_AXLE_X_MM), PLACE_AXLE_Y_MM, true);   /* goes around other objects already seen */
+        /* drive the axle to (PLACE_AXLE_X, PLACE_AXLE_Y) (changed to (250, 760) on 2026-12-12).
+         * 2026-12-19 (Felix): field 2 has its own drop spot further from the wall, to shoot diagonally at robot 1's start area */
+        const double px_r1 = g_field_side == SIDE_RIGHT ? PLACE2_AXLE_X_MM : PLACE_AXLE_X_MM;
+        const double py    = g_field_side == SIDE_RIGHT ? PLACE2_AXLE_Y_MM : PLACE_AXLE_Y_MM;
+        r = search_goto(FX(px_r1), py, false);   /* 2026-12-19 (Felix): drive forward with the object, no reversing */   /* goes around other objects already seen */
         if (r == MOVE_STALLED) {
             /* common case: the object was grabbed next to a wall and the claws hit the wall when turning in place. Reverse away from the wall first and try again */
             LOG("main", "goto place spot: stalled, back off and retry");
             move_straight(-100.0, DRIVE_MAX_SPEED / 2);
-            r = search_goto(FX(PLACE_AXLE_X_MM), PLACE_AXLE_Y_MM, true);
+            r = search_goto(FX(px_r1), py, false);   /* 2026-12-19 (Felix): drive forward with the object, no reversing */
         }
         if (r != MOVE_OK) { LOG("main", "goto place spot: %s", move_result_str(r)); return r; }
     }
@@ -105,8 +108,102 @@ static double strike_trim(void)
     return e ? atof(e) : STRIKE_TRIM_MM;
 }
 
+/* 2026-12-19 (Felix): the robot was still rolling when the club swung (end pose 5 mm further). Hold the wheels, wait until
+ * the encoders have not changed for 150 ms, then STRIKE_SETTLE_MS more, then swing */
+static void settle_and_fire(void)
+{
+    drive_stop(STOP_HOLD);
+    sensor_snapshot_t s;
+    state_get_sensors(&s);
+    int l = s.tacho_l, rr = s.tacho_r;
+    uint64_t t0 = now_ms(), still = now_ms();
+    while (now_ms() - t0 < 1500) {
+        sleep_ms(10);
+        state_get_sensors(&s);
+        if (s.tacho_l != l || s.tacho_r != rr) { l = s.tacho_l; rr = s.tacho_r; still = now_ms(); }
+        else if (now_ms() - still >= 150) break;
+    }
+    sleep_ms(STRIKE_SETTLE_MS);
+    pose_t p;
+    position_get(&p);
+    LOG("main", "strike: robot still after %llu ms, pose (%.0f, %.0f) %.1f deg -> swing",
+        (unsigned long long)(now_ms() - t0), p.x, p.y, p.theta);
+    launcher_shoot(LAUNCH_POWER_PCT);
+}
+
+/* 2026-12-19 (Felix): put the object by the left wall, just before the midline (STRIKE_OBJ_X/Y_MM), and strike it parallel to the wall
+ * (heading 90°). Only the axle centre must stay behind the midline. Left start side only (the club is on the robot's left).
+ *   1. Drop: axle GRAB_REACH east of the object, front facing the wall (180°), open the claws.
+ *   2. Strike spot T: the object is SWING_Y + STRIKE_LANE_OUT to the robot's left and the club head right behind it (heading 90°).
+ *      T is only ~19 cm from the wall, where a full turn in place would hit it with the claws. So: back off east, drive south to P
+ *      (far enough from the wall to turn), drive to Q = T − STRIKE_RUNUP_MM (the claws are still behind the object), make the small
+ *      turn to exactly 90° (front swings away from the wall), drive straight north into T: the object passes along the left side. */
+static int g_wall_strike = -1;   /* 2026-12-19: -w 0 / -w 1 on the command line; -1 = default for the field (STRIKE_WALL_FIELD1/2) */
+
+static move_result_t goto_drop(double x, double y)
+{
+    move_result_t r = search_goto(x, y, false);   /* 2026-12-19 (Felix): turn and drive forward with the object, never reverse there */
+    if (r == MOVE_STALLED) {
+        LOG("main", "goto drop spot: stalled, back off and retry");
+        move_straight(-100.0, DRIVE_MAX_SPEED / 2);
+        r = search_goto(x, y, false);
+    }
+    if (r != MOVE_OK) LOG("main", "goto drop spot: %s", move_result_str(r));
+    return r;
+}
+
+/* 2026-12-19 (Felix, 2nd version): drop the object, back off, turn RIGHT to 90°, drive forward into the strike spot. No detour.
+ *   After turning to 90° the object must be SIDE = SWING_Y + STRIKE_LANE_OUT to the robot's left. Turning keeps the distance
+ *   axle → object (GRAB_REACH + back-off), so the drop heading h must satisfy  −cos h · (GRAB_REACH + back-off) = SIDE,
+ *   i.e. the robot faces the wall diagonally (≈122°), not straight at it. The open claw tip must stay STRIKE_WALL_CLEAR_MM from
+ *   the wall at that heading, which sets how close to the wall the object can go (≈ 10 cm centre, 8 cm gap). */
+static move_result_t strike_at_wall(void)
+{
+    move_result_t r;
+    pose_t p;
+    const double side = SWING_Y_MM + STRIKE_LANE_OUT_MM;
+    const double ahead = SWING_X_MM + OBJ_RADIUS_MM + STRIKE_GAP_MM - strike_trim();   /* object centre ahead of the axle at the strike spot (negative = behind) */
+    const double L = GRAB_REACH_MM + STRIKE_BACK_MM;
+    const double h = acos(-side / L);                                   /* drop heading, rad, between 90° and 180° */
+    const double ux = cos(h), uy = sin(h);
+    /* open claw front-left tip: x = ox − GRAB_REACH·cos h + ROBOT_FRONT·cos h − HALF_WIDTH·sin h  ≥ STRIKE_WALL_CLEAR_MM */
+    const double ox_min = STRIKE_WALL_CLEAR_MM - (ROBOT_FRONT_MM - GRAB_REACH_MM) * ux + ROBOT_HALF_WIDTH_MM * uy;
+    const double ox = fmax(STRIKE_OBJ_X_MM, ox_min), oy = STRIKE_OBJ_Y_MM;
+    const double dx = ox - GRAB_REACH_MM * ux, dy = oy - GRAB_REACH_MM * uy;   /* drop axle */
+    const double ax = dx - STRIKE_PREDROP_MM * ux, ay = dy - STRIKE_PREDROP_MM * uy;   /* line up on the drop heading here (far enough from the wall to turn) */
+    LOG("main", "wall strike: drop heading %.1f deg, object target (%.0f, %.0f) (wanted x %.0f, min %.0f), drop axle (%.0f, %.0f)",
+        RAD2DEG(h), ox, oy, STRIKE_OBJ_X_MM, ox_min, dx, dy);
+
+    if ((r = goto_drop(ax, ay)) != MOVE_OK) return r;
+    if ((r = move_turn_to(RAD2DEG(h), TURN_MAX_SPEED)) != MOVE_OK) return r;
+    position_get(&p);
+    if ((r = move_straight((dx - p.x) * ux + (dy - p.y) * uy, STRIKE_SPEED)) != MOVE_OK) return r;
+    position_get(&p);
+    const double rox = p.x + GRAB_REACH_MM * cos(DEG2RAD(p.theta)), roy = p.y + GRAB_REACH_MM * sin(DEG2RAD(p.theta));
+    print_pose("drop spot");
+    gripper_open();
+    LOG("main", "object placed at (%.0f, %.0f): centre %.0f mm from the left wall, %.0f mm from the midline", rox, roy, rox, MIDLINE_Y_MM - roy);
+
+    /* back off along the drop heading, turn right to 90°, drive forward */
+    if ((r = move_straight(-STRIKE_BACK_MM, DRIVE_MAX_SPEED / 2)) != MOVE_OK) return r;
+    gripper_close();
+    if ((r = move_turn_to(90.0, TURN_MAX_SPEED)) != MOVE_OK) return r;
+    position_get(&p);
+    const double ty = roy - ahead;
+    LOG("main", "wall strike: after the turn the object is %.0f mm to the left (want %.0f), drive %.0f mm forward",
+        p.x - rox, side, ty - p.y);
+    if ((r = move_straight(ty - p.y, STRIKE_SPEED)) != MOVE_OK) return r;
+    position_get(&p);
+    print_pose("strike spot");
+    LOG("main", "strike spot error: forward %+.0f mm, object to the left %.0f mm (want %.0f), heading %+.1f deg",
+        p.y - ty, p.x - rox, side, wrap_deg(p.theta - 90.0));
+    settle_and_fire();
+    return MOVE_OK;
+}
+
 static move_result_t place_and_strike(bool go_to_spot)
 {
+    if (go_to_spot && g_wall_strike) return strike_at_wall();   /* wall strike (always along the west wall: the club is on the robot's left) */
     move_result_t r;
     pose_t p;
     double hd, ox, oy;
@@ -119,8 +216,9 @@ static move_result_t place_and_strike(bool go_to_spot)
 
     /* ---- Parking spot 2: strike spot ---- */
     double ahead = SWING_X_MM + OBJ_RADIUS_MM + STRIKE_GAP_MM - strike_trim();   /* how far in front of the axle the object centre must be */
-    double txm = ox - ahead * ux - SWING_Y_MM * nx;
-    double tym = oy - ahead * uy - SWING_Y_MM * ny;
+    const double side = SWING_Y_MM + STRIKE_LANE_OUT_MM;   /* 2026-12-19: object lane a bit further out than the club head centre, so it doesn't rub the left wheel */
+    double txm = ox - ahead * ux - side * nx;
+    double tym = oy - ahead * uy - side * ny;
 
     r = move_straight(-LAUNCH_BACKOFF_MM, DRIVE_MAX_SPEED / 2);   /* claws leave the object, so turning won't sweep it */
     if (r != MOVE_OK) return r;
@@ -143,7 +241,7 @@ static move_result_t place_and_strike(bool go_to_spot)
     print_pose("strike spot");
     LOG("main", "strike spot error: forward %+.0f mm, left %+.0f mm, heading %+.1f deg",
         ef, el, wrap_deg(p.theta - hd));
-    launcher_shoot(LAUNCH_POWER_PCT);
+    settle_and_fire();
     return MOVE_OK;
 }
 
@@ -187,7 +285,7 @@ static move_result_t place_center(void)
 {
     double ax = FX(CENTER_AXLE_X_MM), ay = CENTER_AXLE_Y_MM;
     double cx = FX(CENTER_TARGET_X_MM), cy = CENTER_TARGET_Y_MM;
-    move_result_t r = search_goto(ax, ay - CENTER_STAGE_MM, true);
+    move_result_t r = search_goto(ax, ay - CENTER_STAGE_MM, false);   /* 2026-12-19 (Felix): drive forward with the object, no reversing */
     if (r != MOVE_OK) { LOG("main", "center: goto staging point: %s", move_result_str(r)); return r; }
     r = move_turn_to(90.0, TURN_MAX_SPEED);
     if (r != MOVE_OK) return r;
@@ -235,62 +333,15 @@ static int grab_verified(void)
 }
 
 /* Grab the object right in front of the robot (Test #1): first measure how far it is with the ultrasonic sensor, open the claws, drive straight to it, grab + check. Returns 0 = grabbed */
-/* 2026-12-19: front drives forward smoothly and watches the ultrasonic while driving. A floor echo moves with the robot
- * (its reading stays the same), a real object gets closer by the distance driven. A reading is accepted as the object
- * when, over the last FRONT_CONFIRM_MM of driving, it dropped by about that distance; then the target distance is set so
- * the robot slows down and stops with the object at the grab point, without stopping in between. */
-#define FRONT_HIST 64
-typedef struct {
-    double done[FRONT_HIST]; double d[FRONT_HIST]; int n;
-    double gap0; bool found; double last_d; double found_at;
-    double prev_us_done; double prev_us;
-} front_watch_t;
-
-static double front_watch(double done, const sensor_snapshot_t *s, void *vctx)
-{
-    front_watch_t *w = vctx;
-    const double d = s->us_mm;
-    if (d == w->prev_us && done - w->prev_us_done < 5.0) return -1;   /* same reading as last period, nothing new */
-    w->prev_us = d; w->prev_us_done = done;
-    const bool ok = d >= 0 && d <= FRONT_MAX_MM && !(d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM);
-    if (w->found) {
-        /* keep following the object: accept readings close to where it should be */
-        double expect = w->last_d - (done - w->found_at);
-        if (ok && fabs(d - expect) < 30.0) { w->last_d = d; w->found_at = done; }
-        return w->found_at + w->last_d - w->gap0;
-    }
-    if (w->n == FRONT_HIST) { memmove(w->done, w->done + 1, sizeof(double) * (FRONT_HIST - 1)); memmove(w->d, w->d + 1, sizeof(double) * (FRONT_HIST - 1)); w->n--; }
-    w->done[w->n] = done; w->d[w->n] = ok ? d : -1; w->n++;
-    if (!ok) return -1;
-    /* the newest sample at least FRONT_CONFIRM_MM back */
-    for (int i = w->n - 2; i >= 0; i--) {
-        const double moved = done - w->done[i];
-        if (moved < FRONT_CONFIRM_MM) continue;
-        if (w->d[i] < 0) return -1;
-        const double drop = w->d[i] - d;
-        if (fabs(drop - moved) <= 0.4 * moved + 10.0) {
-            LOG("main", "front: %.0f -> %.0f mm while driving %.0f mm: it gets closer, it is the object", w->d[i], d, moved);
-            w->found = true; w->last_d = d; w->found_at = done;
-            LOG("main", "front: object about %.0f mm ahead, stop in %.0f mm", d, d - w->gap0);
-            return done + d - w->gap0;
-        }
-        return -1;
-    }
-    return -1;
-}
-
 static int front_grab(void)
 {
     claws_for_looking();                   /* GRIP_LOOK_CLOSED: 0 = open the claws fully first, then measure; 1 = measure with the claws at the rest position */
     if (GRIP_LOOK_CLOSED && gripper_open() != 0) LOG("main", "front: WARNING gripper_open failed");
     print_pose("front start");
-    static front_watch_t w;
-    memset(&w, 0, sizeof w);
-    w.gap0 = GRAB_REACH_MM - US_OFFSET_MM - OBJ_RADIUS_MM;   /* object face → sensor when the object sits at the grab point */
-    w.prev_us = -999;
-    move_result_t r = move_straight_watch(FRONT_SEARCH_MAX_MM, SEARCH_APPROACH_SPEED, front_watch, &w);
+    bool found = false;
+    move_result_t r = approach_confirm(FRONT_SEARCH_MAX_MM, &found);   /* 2026-12-19: shared with search_approach (search.c) */
     if (r != MOVE_OK) { LOG("main", "front: drive %s", move_result_str(r)); return -1; }
-    if (!w.found) {
+    if (!found) {
         LOG("main", "front: no object confirmed after driving %.0f mm -> stop", FRONT_SEARCH_MAX_MM);
         return -1;
     }
@@ -602,9 +653,12 @@ static void ff_next_obs_point(double *x, double *y)
     if (ff_obs_idx < n1) {
         *x = FX(p1[ff_obs_idx][0]); *y = p1[ff_obs_idx][1];
     } else {
-        int nx = (int)ceil((xmax - xmin) / SEARCH_STEP_MM) + 1, ny = (int)ceil((ymax - ymin) / SEARCH_STEP_MM) + 1;
-        int k = (ff_obs_idx - n1) % (nx * ny), row = k / nx, col = k % nx;
-        if (row % 2) col = nx - 1 - col;
+        /* 2026-12-19 (Felix): with the 17 cm ultrasonic range, search along lanes parallel to the side walls: SEARCH_LANES lanes from the
+         * wall lane (closest to the wall the robot can still turn) through the middle to the other wall lane, a stop every SEARCH_LANE_STEP_MM.
+         * Snake order: up one lane, down the next. From a wall lane the robot sees objects 10 cm from the wall diagonally (not straight on: too close) */
+        int nx = SEARCH_LANES, ny = (int)ceil((ymax - ymin) / SEARCH_LANE_STEP_MM) + 1;
+        int k = (ff_obs_idx - n1) % (nx * ny), col = k / ny, row = k % ny;
+        if (col % 2) row = ny - 1 - row;
         *x = FX(xmin + (xmax - xmin) * (nx > 1 ? (double)col / (nx - 1) : 0.5));
         *y = ymin + (ymax - ymin) * (ny > 1 ? (double)row / (ny - 1) : 0.5);
     }
@@ -796,10 +850,12 @@ static void strategy_run(void)
 
 static void usage(const char *prog)
 {
-    printf("usage: %s [-s L|R] [-t sec] [-d sec] [-n] [-y] <command> [arg] [arg2]\n"
-           "  -s L|R   which side our start area is on, seen from our back line facing the midline\n"
-           "           L = on our left (like Robot 1 in the rules), R = on our right (default: config.h)\n"
+    printf("usage: %s [-s 1|2] [-w 0|1] [-t sec] [-d sec] [-n] [-y] <command> [arg] [arg2]\n"
+           "  -s 1|2   field 1 = midline on the robot's left at the start (= L), field 2 = midline on the robot's right (= R)\n"
+           "           (L|R also accepted; default: config.h)\n"
            "  -t sec   game duration (default %d)\n"
+           "  -w 0|1   wall strike (left side only): 1 = put the object by the left wall before the midline and strike it parallel to the wall,\n"
+           "           0 = old drop spot + aim (default per field: STRIKE_WALL_FIELD1 / STRIKE_WALL_FIELD2 in config.h)\n"
            "  -n       disable midline safety (bench tests only!)\n"
            "  -y       don't wait for ENTER before starting\n"
            "  -d sec   start after a countdown of sec seconds, no keyboard needed (default 10 s when there is no terminal)\n"
@@ -815,7 +871,7 @@ static void usage(const char *prog)
            "  us               ultrasonic position correction\n"
            "  grip             open, grab, release (claws must start fully closed)\n"
            "  launch [n] [pct] calibrate the golf club, swing n times (default 1) at pct %% power (default LAUNCH_POWER_PCT)\n"
-           "  strike           drive 30 cm, grab, then place + side-step + fire here (put an object in the claws)\n"
+           "  strike [1]       grab the object in front (like front), then place + side-step + fire; 1 = first drive to the drop spot by the side wall like in the game\n"
            "  search           find one object with the ultrasonic sensor and grab it\n"
            "  place            like run, but no strike: find, grab, put it down at (PLACE_AXLE_X, PLACE_AXLE_Y), back off 15 cm\n"
            "  center           find, grab, put it in the center target, back off 15 cm (Test #3)\n"
@@ -834,14 +890,17 @@ int main(int argc, char **argv)
     bool midline = true, wait_enter = true;
     int start_delay = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "s:t:d:nyh")) != -1) {
+    while ((opt = getopt(argc, argv, "s:t:d:w:nyh")) != -1) {
         switch (opt) {
         case 's':
-            if (optarg[0] == 'L' || optarg[0] == 'l')      g_field_side = SIDE_LEFT;
-            else if (optarg[0] == 'R' || optarg[0] == 'r') g_field_side = SIDE_RIGHT;
+            /* 2026-12-19 (Felix's names): field 1 = midline on the robot's LEFT at the start = SIDE_LEFT;
+             *                          field 2 = midline on the robot's RIGHT at the start = SIDE_RIGHT */
+            if (optarg[0] == 'L' || optarg[0] == 'l' || optarg[0] == '1')      g_field_side = SIDE_LEFT;
+            else if (optarg[0] == 'R' || optarg[0] == 'r' || optarg[0] == '2') g_field_side = SIDE_RIGHT;
             else { usage(argv[0]); return 1; }
             break;
         case 't': duration = atoi(optarg); break;
+        case 'w': g_wall_strike = atoi(optarg) != 0; break;
         case 'n': midline = false; break;
         case 'y': wait_enter = false; break;
         case 'd': start_delay = atoi(optarg); wait_enter = false; break;
@@ -859,7 +918,10 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
 
     LOG("main", "backend: %s, command: %s", hal_backend_name(), cmd);
-    LOG("main", "field side: %s", field_side_str());
+    LOG("main", "field side: %s = field %d (midline on the robot's %s at the start)", field_side_str(),
+        g_field_side == SIDE_LEFT ? 1 : 2, g_field_side == SIDE_LEFT ? "left" : "right");
+    if (g_wall_strike < 0) g_wall_strike = g_field_side == SIDE_LEFT ? STRIKE_WALL_FIELD1 : STRIKE_WALL_FIELD2;
+    LOG("main", "strike mode: %s", g_wall_strike ? "wall strike (object by the west wall, strike parallel to it)" : "old drop spot + aim");
     if (hal_init() != 0) return 1;
 
     /* start while the robot is still: the gyro calibration is in sensors_start */
@@ -967,10 +1029,14 @@ int main(int argc, char **argv)
             sleep_ms(2000);                                   /* 2 s: time to see where the object stops and measure the distance */
         }
     } else if (!strcmp(cmd, "strike")) {
-        move_straight(300, DRIVE_MAX_SPEED);   /* at the start position the rear is against the wall, move away first so it can turn */
-        gripper_grab();
-        move_result_t r = place_and_strike(false);
-        LOG("main", "strike -> %s", move_result_str(r));
+        /* 2026-12-19: grab with front_grab (ultrasonic, stops at the object) instead of a blind 300 mm drive + grab, which knocked the object over */
+        if (front_grab() != 0) {
+            LOG("main", "strike: no object grabbed -> stop");
+        } else {
+            /* strike 1 = first drive to the drop spot by the left wall (PLACE_AXLE_X/Y), like in the game; strike / strike 0 = put it down right here */
+            move_result_t r = place_and_strike(arg != 0);
+            LOG("main", "strike -> %s", move_result_str(r));
+        }
     } else if (!strcmp(cmd, "search")) {
         move_straight(150, DRIVE_MAX_SPEED);   /* at the start position the rear is against the wall, turning in place gets stuck (STALLED), move away from the wall first */
         claws_for_looking();

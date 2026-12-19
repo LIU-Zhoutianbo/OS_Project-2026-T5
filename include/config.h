@@ -61,7 +61,8 @@
  * The three values below are converted assuming "the axle is right under the middle of the EV3". TODO measure: axle centre → claw tip, → rear end */
 #define ROBOT_FRONT_MM       200.0   /* axle centre → front-most point of the robot (claw tip) */
 #define ROBOT_BACK_MM        120.0    /* axle centre → rear end (used for wall alignment) */
-#define ROBOT_HALF_WIDTH_MM  90.0    /* claw open 18 cm / 2 (wider than the 15 cm tyres) */
+#define ROBOT_HALF_WIDTH_MM  90.0    /* half width at the FRONT corners (claw open 18 cm / 2); used for the turning sweep radius hypot(ROBOT_FRONT, this) = 219 mm.
+                                      * 2026-12-19: the club on the left sticks out 17 cm (Felix) but sits 6.8 cm behind the axle: hypot(68, 170) = 183 mm < 219, so it does not change the sweep. Kept at 90 (170 shrank all safe areas) */
 #define US_OFFSET_MM         110.0    /* 2026-12-13 measured 11 cm (11.5 on 12-12): how far the front of the ultrasonic sensor is ahead of the axle */
 #define COLOR_OFFSET_MM      110.0   /* how far the colour sensor is ahead of the axle */
 
@@ -136,16 +137,36 @@
  *                       reverse LAUNCH_BACKOFF_MM → turn right 90° → drive right about SWING_Y_MM → turn back left → drive forward into place → strike.
  *   The front faces the same way at both parking spots, so the face of the cube that the gripper straightened faces the club head. */
 #define PLACE_AXLE_X_MM      250.0   /* 2026-12-12: axle stops at (250, 760) (was (800, 350) before) */
-#define PLACE_AXLE_Y_MM      760.0
+#define PLACE2_AXLE_X_MM     400.0   /* 2026-12-19: field 2 drop spot (Robot 1 view, mirrored automatically). Axle (800, 650) in field-2 coordinates: aim ≈ 74° toward
+                                      * robot 1's start area, object ≈ (852, 826), strike spot axle ≈ (993, 829) = 21 cm from the wall (at 250 it would touch the wall) */
+#define PLACE2_AXLE_Y_MM     650.0
+#define PLACE_AXLE_Y_MM      650.0   /* 2026-12-19: 760 → 650. With the measured club (head 6.8 cm behind the axle) the strike spot axle is ~43 mm AHEAD of the object:
+                                      * at 760 the object was at y≈940 and the strike axle at y≈1000 = on the midline (safety stops at 920). Now: object y≈833 (17 cm before the
+                                      * midline), strike axle y≈876 (in the slow-down zone 850–920, below the stop line) */
 #define AIM_X_MM             OPP_START_X_MM       /* for now we only shoot at the opponent's starting area; to shoot at the centre change to CENTER_TARGET_X/Y_MM */
 #define AIM_Y_MM             OPP_START_Y_MM
+/* 2026-12-19 (Felix): wall strike = put the object by the WEST wall just before the midline and strike it parallel to the wall (strike_at_wall in main.c).
+ * It is always the west wall (x = 0): the club is on the robot's left, so heading to the midline the object must be on the left = west side.
+ * Field 1 = midline on the robot's left at the start (-s 1 = SIDE_LEFT), field 2 = midline on the robot's right (-s 2 = SIDE_RIGHT). -w 0|1 overrides. */
+#define STRIKE_WALL_FIELD1   1       /* 2026-12-19 (Felix, field diagram): field 1 = robot 1. Both start areas touch the west fence, so robot 1 puts the object by the
+                                      * west wall and strikes parallel to it, straight into robot 2's start area */
+#define STRIKE_WALL_FIELD2   0       /* field 2 = robot 2: the club is on the left, so it cannot strike parallel along its start wall; it shoots diagonally at robot 1's
+                                      * start area from PLACE2_AXLE (old drop + aim method) */
+#define STRIKE_OBJ_X_MM      55.0    /* 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
+                                      * moves it out to the closest the claws allow (≈ 105 mm, see strike_at_wall log) */
+#define STRIKE_OBJ_Y_MM      875.0   /* 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
+#define STRIKE_BACK_MM       90.0    /* 2026-12-20: 70 → 80 → 90 (Felix), Felix: claw tips touched the object when turning. 2026-12-19: after dropping, reverse this much before turning right to 90° (claws clear of the object) */
+#define STRIKE_PREDROP_MM    150.0   /* 2026-12-19: line up on the drop heading this far before the drop spot, then drive straight in (turning closer to the wall would hit it) */
+#define STRIKE_WALL_CLEAR_MM 20.0    /* 2026-12-19: open claw tip must stay this far from the wall at the drop spot; limits how close the object can go (≈ 10 cm centre) */
 #define LAUNCH_HEADING_OFFSET_DEG  0.0   /* if after testing the object always goes a fixed angle left/right of the front, put it here (counter-clockwise positive) */
 
 /* Strike point (robot frame, measure "the front edge of the club head when the club is vertical"). No change needed when switching sides: the club is always on the robot's left */
-#define SWING_X_MM           30.0    /* TODO measure: how many mm the front edge of the club head is in front of the axle (negative if behind the axle) */
-#define SWING_Y_MM           140.0   /* TODO measure: how many mm the centre of the club head is to the "left" of the robot's centre line */
+#define SWING_X_MM           -68.0   /* 2026-12-19 measured by Felix: club head front edge 6.8 cm BEHIND the wheel centre (was a guess of 30; strike missed, object 13.5 cm in front of the head). Original note: how many mm the front edge of the club head is in front of the axle (negative if behind the axle) */
+#define SWING_Y_MM           120.0   /* 2026-12-19 measured by Felix: 12 cm (was a guess of 140). Original note: how many mm the centre of the club head is to the "left" of the robot's centre line */
+#define STRIKE_LANE_OUT_MM   5.0     /* 2026-12-19 (2nd): 15 → 5, Felix: object 1 cm closer to the body, it flew off at an angle. 2026-12-19: the object passes this much further left than the club head centre (it rubbed the left wheel at 0). Larger = safer from the wheel, but hits more off-centre */
 #define STRIKE_GAP_MM        0.0     /* distance from the object's back edge to the club head's front edge. If the club is stopped by the block and can't reach the object → make it negative (e.g. -5) */
 #define LAUNCH_BACKOFF_MM    100.0   /* how far to reverse after putting the object down before turning: the object must be further from the axle than the claw turning radius 22 cm + object radius + margin */
+#define STRIKE_SETTLE_MS     300     /* 2026-12-19: after the robot has stopped at the strike spot, wait this long more before swinging */
 #define STRIKE_SPEED         250     /* speed of the last forward drive at parking spot 2 (the object slides past the claws into the club's path), count/s */
 #define GRAB_REACH_MM        183.0   /* 2026-12-19 (3rd): 183 → 203 → back to 183 (Felix). Earlier: measured holding, sensor front → object near face = 48 mm → 110 + 48 + 25 = 183. Before: 175, 2026-12-13 measured: when holding, axle centre → object centre = 17.5 cm (object about 175 − 110 − 25 = 4 cm from the ultrasonic sensor) */
 
@@ -158,11 +179,14 @@
 #define SEARCH_PRIOR_OBJECTS    { { 600.0, 500.0 }, { 600.0, 100.0 }, { 1100.0, 400.0 }, { 1100.0, 700.0 }, { 1100.0, 100.0 } }
 #define SEARCH_AVOID_MM         (ROBOT_HALF_WIDTH_MM + OBJ_RADIUS_MM + 50.0)   /* driving paths stay at least this far from known objects (incl. 5 cm position error) */
 #define SEARCH_PHASE1_SCANS     10      /* first 10 scans of the game: only at observation points on the object side (opposite the start area) */
-#define SEARCH_P1_POINTS        { { 850.0, 280.0 }, { 820.0, 720.0 } }   /* phase 1 observation points, each ≥ 27 cm from the starting positions of all 5 objects */
+#define SEARCH_P1_POINTS        { { 600.0, 300.0 }, { 870.0, 250.0 }, { 870.0, 560.0 } }   /* 2026-12-19: 3 points, each within ~28 cm of the prior object positions (17 cm range). Was { 850, 280 }, { 820, 720 }. Old note: */ //   /* phase 1 observation points, each ≥ 27 cm from the starting positions of all 5 objects */
+#define SEARCH_LANES            3       /* 2026-12-19: phase 2 searches along this many lanes parallel to the side walls (wall lane, middle, other wall lane) */
+#define SEARCH_LANE_STEP_MM     240.0   /* 2026-12-19: stop and scan every this many mm along a lane (sees ~28 cm around the axle) */
 #define SEARCH_STEP_MM          300.0   /* phase 2 zig-zag search over the whole field: spacing of observation points. For "one turn every 10 cm" change to 100 (much slower) */
 #define SEARCH_SCAN_SPEED       90      /* wheel speed while scanning, count/s → about 42°/s, one turn takes about 8.5 s; about one ultrasonic reading every 2° */
 #define SEARCH_MAX_RANGE_MM     170.0   /* 2026-12-19: 800 → 170 (floor echo at 189). Was 800. Original note: ultrasonic readings beyond this are not treated as objects (echoes from small 4 cm high things are unreliable that far) */
-#define SEARCH_WALL_MARGIN_MM   120.0   /* a reading must be this much closer than the "expected wall distance" to count as an object */
+#define SEARCH_WALL_MARGIN_MM   50.0    /* 2026-12-19: 120 → 50 (Felix): objects 10 cm from the fence are only 7.5 cm closer than the wall. A reading must be this much closer
+                                      * than the "expected wall distance" to count as an object; a wall mistaken for an object is caught by the approach confirmation */
 #define SEARCH_EDGE_MARGIN_MM   20.0    /* estimated object centre closer than this to a wall → treated as a corner echo */
 #define US_BEAM_HALF_DEG        12.0    /* TODO ultrasonic beam half-angle: put a cube 40 cm in front, turn slowly and measure "the angle range where it is seen" / 2 */
 #define SEARCH_US_GHOST_LO_MM   318     /* 2026-12-13: readings in this range are not used when searching. The real robot keeps giving a fixed false reading of 326,
@@ -178,6 +202,7 @@
 #define SEARCH_FEEDBACK_MM      90.0    /* 2026-12-19: last part of search_approach: stop this far (axle) before the final grab point, measure the ultrasonic, then drive the rest from the reading (not only odometry) */
 #define SEARCH_FEEDBACK_TOL_MM  60      /* reading within this of the expected distance = the object is where we think, use the reading to correct the last drive */
 #define SEARCH_FEEDBACK_LOST_MM 120     /* reading further than expected by this much (wall / nothing) = the object is not ahead: do not close the claws on air, return MOVE_ERROR */
+#define SEARCH_CONFIRM_EXTRA_MM 120.0 /* 2026-12-19: search_approach drives at most this much past the expected grab point while confirming the object */
 #define SEARCH_FAIL_RADIUS_MM   80.0    /* after 2 failed grabs at the same position, stop going there */
 
 /* ---------- Command front: grab the object right in front (2026-12-13) ---------- */
@@ -211,7 +236,7 @@
 #define HEADING_I_MAX        100.0   /* anti-windup: the integral term adds at most this many count/s of speed difference */
 #define HEADING_CORR_FRAC    0.3     /* 2026-12-19: heading correction at most this fraction of the speed (was 0.5). When a wheel slips, a big correction only makes it spin more */
 #define TURN_MAX_SPEED       350
-#define TURN_HOLD_MAX_SPEED  220     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
+#define TURN_HOLD_MAX_SPEED  120     /* 2026-12-19: 220 → 120, Felix: turning with the object is too fast. Was 220: */ //     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
 #define TURN_MIN_SPEED       60
 #define TURN_KP              6.0
 #define TURN_TOL_DEG         1.0
@@ -234,8 +259,10 @@
  *   Slow-down line: axle y > MIDLINE_Y_MM − MIDLINE_AXLE_WARN_MM = 850 start slowing down
  *   Stop line:      axle y > MIDLINE_Y_MM − MIDLINE_AXLE_STOP_MM = 920 → forced stop, reverse MIDLINE_BACKOFF_MM
  *   The 8 cm is left for odometry error (wheels slip). Can be made smaller once odometry is shown to be accurate. */
-#define MIDLINE_AXLE_WARN_MM 150.0
-#define MIDLINE_AXLE_STOP_MM 80.0
+#define MIDLINE_AXLE_WARN_MM 90.0    /* 2026-12-19: now measured from the WHEEL EDGE, not the axle (Felix: the wheel edge must not touch the line). Slow down below 90 mm */
+#define MIDLINE_AXLE_STOP_MM 20.0    /* 2026-12-19: wheel edge closer than 20 mm to the middle line → stop & back off. Facing the line that is axle y = 952; side-on axle y = 905.
+                                      * Strike spot: axle y≈918 facing the line → wheel edge 54 mm from the line. Drop spot: axle y 875 side-on → wheel edge 50 mm */
+#define WHEEL_OUTER_HALF_MM  75.0    /* robot centre → outer side of a wheel (tyres about 15 cm across the outside) — TODO check with a ruler */
 /* The two below are "not" used by safety: search.c uses them when planning observation points and detour points, keeping the claw tips this far from the middle line (turning in place won't sweep over the middle line) */
 #define MIDLINE_WARN_MM      50.0
 #define MIDLINE_STOP_MM      20.0
@@ -289,6 +316,9 @@
 #define LAUNCH_HIT_DEG       90      /* TODO measure: how many degrees from the ready position to "club vertical, just hitting the object". SWING_X/Y_MM are measured at this angle */
 #define LAUNCH_ANGLE_DEG     170     /* TODO measure: where to brake in the swing (must be > LAUNCH_HIT_DEG, and must not hit the body or the floor) */
 #define LAUNCH_POWER_PCT     100     /* swing speed, % of top speed. Force = club head speed: making the club longer works best */
+#define LAUNCH_DIRECT        1       /* 2026-12-19: 1 = swing with raw motor power (LAUNCH_POWER_PCT % duty, no speed regulation): stronger hit. 0 = old regulated run to LAUNCH_ANGLE_DEG */
+#define LAUNCH_WINDUP_DEG    90      /* 2026-12-20: 60 → 90 (Felix: object still slides too short). 2026-12-19: before a direct swing, pull the club this many degrees further back (slowly) for a longer run-up. Watch that it does not hit the body; 0 = off */
+#define LAUNCH_DIRECT_BRAKE_DEG 140  /* 2026-12-19: with LAUNCH_DIRECT, brake when the club passes this angle (it overshoots; check the log "stopped at" stays well clear of the body/floor) */
 #define LAUNCH_RETURN_SPEED  200     /* speed back to the ready position (count/s) */
 
 

@@ -287,6 +287,11 @@ int hal_motor_run_forever(motor_id_t m, int speed)
     return 0;
 }
 
+int hal_motor_run_direct(motor_id_t m, int duty_pct)
+{
+    return hal_motor_run_forever(m, (int)(SIM_MAX_SPEED * duty_pct / 100.0));
+}
+
 int hal_motor_run_to_abs(motor_id_t m, int pos, int speed, stop_mode_t end)
 {
     (void)end;

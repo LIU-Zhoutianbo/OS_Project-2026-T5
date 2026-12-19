@@ -28,6 +28,7 @@
  *   The ultrasonic's angle resolution is poor, so after finding it, drive to 35 cm and scan again ±25° to correct.
  */
 #include "search.h"
+#include <string.h>
 #include "gripper.h"
 #include "position.h"
 #include "robot_state.h"
@@ -462,6 +463,63 @@ int search_find(search_target_t *out)
     return -1;
 }
 
+/* 2026-12-19: front drives forward smoothly and watches the ultrasonic while driving. A floor echo moves with the robot
+ * (its reading stays the same), a real object gets closer by the distance driven. A reading is accepted as the object
+ * when, over the last FRONT_CONFIRM_MM of driving, it dropped by about that distance; then the target distance is set so
+ * the robot slows down and stops with the object at the grab point, without stopping in between. */
+#define FRONT_HIST 64
+typedef struct {
+    double done[FRONT_HIST]; double d[FRONT_HIST]; int n;
+    double gap0; bool found; double last_d; double found_at;
+    double prev_us_done; double prev_us;
+} front_watch_t;
+
+static double front_watch(double done, const sensor_snapshot_t *s, void *vctx)
+{
+    front_watch_t *w = vctx;
+    const double d = s->us_mm;
+    if (d == w->prev_us && done - w->prev_us_done < 5.0) return -1;   /* same reading as last period, nothing new */
+    w->prev_us = d; w->prev_us_done = done;
+    const bool ok = d >= 0 && d <= FRONT_MAX_MM && !(d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM);
+    if (w->found) {
+        /* keep following the object: accept readings close to where it should be */
+        double expect = w->last_d - (done - w->found_at);
+        if (ok && fabs(d - expect) < 30.0) { w->last_d = d; w->found_at = done; }
+        return w->found_at + w->last_d - w->gap0;
+    }
+    if (w->n == FRONT_HIST) { memmove(w->done, w->done + 1, sizeof(double) * (FRONT_HIST - 1)); memmove(w->d, w->d + 1, sizeof(double) * (FRONT_HIST - 1)); w->n--; }
+    w->done[w->n] = done; w->d[w->n] = ok ? d : -1; w->n++;
+    if (!ok) return -1;
+    /* the newest sample at least FRONT_CONFIRM_MM back */
+    for (int i = w->n - 2; i >= 0; i--) {
+        const double moved = done - w->done[i];
+        if (moved < FRONT_CONFIRM_MM) continue;
+        if (w->d[i] < 0) return -1;
+        const double drop = w->d[i] - d;
+        if (fabs(drop - moved) <= 0.4 * moved + 10.0) {
+            LOG("approach", "%.0f -> %.0f mm while driving %.0f mm: it gets closer, it is the object", w->d[i], d, moved);
+            w->found = true; w->last_d = d; w->found_at = done;
+            LOG("approach", "object about %.0f mm ahead, stop in %.0f mm", d, d - w->gap0);
+            return done + d - w->gap0;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+/* Drive forward at most max_mm; stop smoothly with the object at the grab point once the ultrasonic confirms it
+ * (*found = true). Used by front (main.c) and the last stretch of search_approach. */
+move_result_t approach_confirm(double max_mm, bool *found)
+{
+    static front_watch_t w;
+    memset(&w, 0, sizeof w);
+    w.gap0 = GRAB_REACH_MM - US_OFFSET_MM - OBJ_RADIUS_MM;   /* object face → sensor when the object sits at the grab point */
+    w.prev_us = -999;
+    move_result_t r = move_straight_watch(max_mm, SEARCH_APPROACH_SPEED, front_watch, &w);
+    *found = w.found;
+    return r;
+}
+
 move_result_t search_approach(search_target_t *t)
 {
     pose_t p;
@@ -497,35 +555,15 @@ move_result_t search_approach(search_target_t *t)
     r = move_turn_to(RAD2DEG(atan2(t->y - p.y, t->x - p.x)), TURN_MAX_SPEED / 2);
     if (r != MOVE_OK) return r;
     position_get(&p);
-    /* 2026-12-19: the last stretch used to be pure dead reckoning (a wrong GRAB_REACH_MM / odometry / bearing = claws close too far away or beside the object).
-     * Now: drive to SEARCH_FEEDBACK_MM before the grab point, read the ultrasonic, and drive the rest using the reading. */
-    double dist = hypot(t->x - p.x, t->y - p.y);
-    double to_grab = dist - GRAB_REACH_MM;                 /* odometry: how far to go until the object is at GRAB_REACH_MM */
-    if (to_grab > SEARCH_FEEDBACK_MM + 20.0) {
-        r = move_straight(to_grab - SEARCH_FEEDBACK_MM, SEARCH_APPROACH_SPEED);
-        if (r != MOVE_OK) return r;
-        position_get(&p);
-        dist = hypot(t->x - p.x, t->y - p.y);
-        to_grab = dist - GRAB_REACH_MM;
-        double expect = dist - US_OFFSET_MM - OBJ_RADIUS_MM;          /* where the object's front face should be, seen from the sensor */
-        int d = gripper_us_median();
-        for (int i = 1; i < 3 && (d < 0 || (d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM)); i++) {
-            sleep_ms(300);
-            d = gripper_us_median();
-        }
-        bool ghost = d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM;
-        if (d >= 0 && !ghost && fabs(d - expect) <= SEARCH_FEEDBACK_TOL_MM) {
-            double fixed = d - (GRAB_REACH_MM - US_OFFSET_MM - OBJ_RADIUS_MM);   /* same "grab gap" as front_grab */
-            LOG("search", "feedback: ultrasonic %d mm, expected %.0f mm -> drive %.0f mm (odometry said %.0f)", d, expect, fixed, to_grab);
-            to_grab = fixed;
-        } else if (d >= 0 && !ghost && d > expect + SEARCH_FEEDBACK_LOST_MM) {
-            LOG("search", "feedback: ultrasonic %d mm but the object should be at %.0f mm -> it is not ahead (bearing/position error), do not grab air", d, expect);
-            return MOVE_ERROR;
-        } else {
-            LOG("search", "feedback: ultrasonic %d mm%s, expected %.0f mm -> not reliable, use odometry (%.0f mm)", d, ghost ? " (326 ghost)" : "", expect, to_grab);
-        }
+    /* 2026-12-19 (Felix): last stretch with the same logic as front: drive forward, accept the object only when the ultrasonic reading
+     * drops with the distance driven (a floor echo does not), then stop smoothly at the grab point */
+    double to_grab = hypot(t->x - p.x, t->y - p.y) - GRAB_REACH_MM;
+    bool found = false;
+    r = approach_confirm(fmax(to_grab, 0.0) + SEARCH_CONFIRM_EXTRA_MM, &found);
+    if (r == MOVE_OK && !found) {
+        LOG("search", "approach: object not confirmed by the ultrasonic (expected %.0f mm ahead) -> not there", to_grab);
+        return MOVE_ERROR;
     }
-    r = to_grab > 0 ? move_straight(to_grab, SEARCH_APPROACH_SPEED) : MOVE_OK;
     if (r == MOVE_OK) known_forget_near(t->x, t->y, 150.0);   /* it is about to be grabbed, no need to drive around it any more */
     return r;
 }
