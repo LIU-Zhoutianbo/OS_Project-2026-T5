@@ -166,7 +166,7 @@ static void known_update(const search_target_t *c, int k, double rx, double ry)
     known_init();
     if (last_scan_complete) {
         for (int i = n_known - 1; i >= 0; i--) {
-            if (hypot(known[i].x - rx, known[i].y - ry) > SEARCH_MAX_RANGE_MM - 150.0) continue;   /* too far, couldn't be seen anyway */
+            if (hypot(known[i].x - rx, known[i].y - ry) > US_OFFSET_MM + SEARCH_MAX_RANGE_MM - 50.0) continue;   /* too far, couldn't be seen anyway (2026-12-19: measured from the axle, was range − 150: with a 170 mm range that was only 2 cm) */
             bool seen = false;
             for (int j = 0; j < k && !seen; j++) seen = hypot(c[j].x - known[i].x, c[j].y - known[i].y) < 150.0;
             if (!seen) known_remove(i);

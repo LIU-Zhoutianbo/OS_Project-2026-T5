@@ -88,9 +88,17 @@ static move_result_t finish(move_result_t r)
 
 move_result_t move_straight(double mm, int max_speed)
 {
+    return move_straight_watch(mm, max_speed, NULL, NULL);
+}
+
+/* 2026-12-19: move_straight with a watcher: called every control period with the distance driven so far and the latest sensors;
+ * it may return a new (shorter or longer) total distance, or < 0 to keep the current one. The speed profile follows the new
+ * target, so the robot slows down smoothly instead of stopping and starting again */
+move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn watch, void *ctx)
+{
     if (fabs(mm) < STRAIGHT_TOL_MM) return MOVE_OK;
     const int dir = mm > 0 ? 1 : -1;
-    const double target = fabs(mm);
+    double target = fabs(mm);
     const double vmax = clampi(abs(max_speed), DRIVE_MIN_SPEED, DRIVE_MAX_SPEED);
 
     sensor_snapshot_t s;
@@ -106,7 +114,7 @@ move_result_t move_straight(double mm, int max_speed)
     static double integ_mem[2];
     const int di = dir > 0 ? 0 : 1;
     double integ = integ_mem[di];
-    double progress_mm = 0, prev_err = 0;
+    double progress_mm = 0, prev_err = 0, max_corr = 0;
     struct timespec next;
     periodic_init(&next);
 
@@ -117,6 +125,10 @@ move_result_t move_straight(double mm, int max_speed)
         state_get_sensors(&s);
         uint64_t now = now_ms();
         double done = dir * ((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT;
+        if (watch) {
+            double nt = watch(done, &s, ctx);
+            if (nt >= 0) target = nt;
+        }
         double remain = target - done;
         if (remain <= STRAIGHT_TOL_MM) break;
 
@@ -134,7 +146,8 @@ move_result_t move_straight(double mm, int max_speed)
          * no longer gives a large fixed speed difference (that turned the robot 2–4° left at the end of every side) */
         double corr = HEADING_KP * err + HEADING_KI * integ * (v / vmax) + HEADING_KD * (err - prev_err);
         prev_err = err;
-        corr = clampd(corr, -0.5 * v, 0.5 * v);
+        corr = clampd(corr, -HEADING_CORR_FRAC * v, HEADING_CORR_FRAC * v);
+        if (fabs(corr) > fabs(max_corr)) max_corr = corr;
 
         if (drive_set((int)(dir * v - corr), (int)(dir * v + corr)) != 0) {
             a = check_abort();
@@ -148,6 +161,11 @@ move_result_t move_straight(double mm, int max_speed)
         periodic_wait(&next, CONTROL_PERIOD_MS);
     }
     integ_mem[di] = integ;
+    /* 2026-12-19 diagnosis: wheel counts vs heading change. If the robot turned right although the right wheel turned MORE than the left,
+     * something drags it (claw on the floor, object, cable); if the left wheel turned more, the control is at fault */
+    state_get_sensors(&s);
+    LOG("move", "straight %.0f mm: left %d, right %d counts, heading %+.1f deg, max corr %.0f, integ %.1f",
+        mm, s.tacho_l - l0, s.tacho_r - r0, position_heading_cont() - h0, max_corr, integ);
     return finish(MOVE_OK);
 }
 

@@ -142,6 +142,8 @@ int gripper_us_median(void)
         if (s.us_raw_mm >= 0) v[n++] = s.us_raw_mm;
     }
     if (n == 0) return -1;
+    /* 2026-12-19 diagnosis: front reads 67 mm where the sensors command reads 670 mm in the same pose → log every raw sample */
+    LOG("gripper", "us samples: %d %d %d %d %d (n=%d)", v[0], n > 1 ? v[1] : -1, n > 2 ? v[2] : -1, n > 3 ? v[3] : -1, n > 4 ? v[4] : -1, n);
     qsort(v, (size_t)n, sizeof v[0], cmp_int);
     return v[n / 2];
 }

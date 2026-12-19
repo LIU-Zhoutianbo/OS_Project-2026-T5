@@ -22,7 +22,7 @@
 PORT="outA"        # which Output the gripper motor is plugged into
 SPEED=400          # turning speed (count/s; for the medium motor 1 count = 1°)
 STEP=30            # step size at the start
-REST=2370          # 2026-12-19: 'r' goes to the START pose = GRIP_START_POS (= GRIP_OPEN_POS by default) in config.h; the old rule was 690 (GRIP_CLOSE_POS). Keep in sync with config.h
+REST=2280          # 2026-12-19: 'r' goes to the START pose = GRIP_START_POS (= GRIP_OPEN_POS by default) in config.h; the old rule was 690 (GRIP_CLOSE_POS). Keep in sync with config.h
 
 M="${MOTOR_DIR:-}"
 if [ -z "$M" ]; then

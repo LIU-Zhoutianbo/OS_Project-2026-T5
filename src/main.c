@@ -235,98 +235,66 @@ static int grab_verified(void)
 }
 
 /* Grab the object right in front of the robot (Test #1): first measure how far it is with the ultrasonic sensor, open the claws, drive straight to it, grab + check. Returns 0 = grabbed */
-/* distance measuring for front: if too close (< FRONT_MIN_MM, usually the claws) or the false reading 326 (SEARCH_US_GHOST_*), wait a bit and measure again, at most 3 times */
-static bool front_bad_reading(int d)
-{
-    return d >= 0 && (d < FRONT_MIN_MM || (d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM));
-}
+/* 2026-12-19: front drives forward smoothly and watches the ultrasonic while driving. A floor echo moves with the robot
+ * (its reading stays the same), a real object gets closer by the distance driven. A reading is accepted as the object
+ * when, over the last FRONT_CONFIRM_MM of driving, it dropped by about that distance; then the target distance is set so
+ * the robot slows down and stops with the object at the grab point, without stopping in between. */
+#define FRONT_HIST 64
+typedef struct {
+    double done[FRONT_HIST]; double d[FRONT_HIST]; int n;
+    double gap0; bool found; double last_d; double found_at;
+    double prev_us_done; double prev_us;
+} front_watch_t;
 
-static int front_measure(void)
+static double front_watch(double done, const sensor_snapshot_t *s, void *vctx)
 {
-    int d = gripper_us_median();
-    for (int i = 1; i < 3 && front_bad_reading(d); i++) {
-        LOG("main", "front: reading %d mm looks wrong (too close or the 326 ghost), measure again (%d/3)", d, i + 1);
-        sleep_ms(400);
-        d = gripper_us_median();
+    front_watch_t *w = vctx;
+    const double d = s->us_mm;
+    if (d == w->prev_us && done - w->prev_us_done < 5.0) return -1;   /* same reading as last period, nothing new */
+    w->prev_us = d; w->prev_us_done = done;
+    const bool ok = d >= 0 && d <= FRONT_MAX_MM && !(d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM);
+    if (w->found) {
+        /* keep following the object: accept readings close to where it should be */
+        double expect = w->last_d - (done - w->found_at);
+        if (ok && fabs(d - expect) < 30.0) { w->last_d = d; w->found_at = done; }
+        return w->found_at + w->last_d - w->gap0;
     }
-    return d;
+    if (w->n == FRONT_HIST) { memmove(w->done, w->done + 1, sizeof(double) * (FRONT_HIST - 1)); memmove(w->d, w->d + 1, sizeof(double) * (FRONT_HIST - 1)); w->n--; }
+    w->done[w->n] = done; w->d[w->n] = ok ? d : -1; w->n++;
+    if (!ok) return -1;
+    /* the newest sample at least FRONT_CONFIRM_MM back */
+    for (int i = w->n - 2; i >= 0; i--) {
+        const double moved = done - w->done[i];
+        if (moved < FRONT_CONFIRM_MM) continue;
+        if (w->d[i] < 0) return -1;
+        const double drop = w->d[i] - d;
+        if (fabs(drop - moved) <= 0.4 * moved + 10.0) {
+            LOG("main", "front: %.0f -> %.0f mm while driving %.0f mm: it gets closer, it is the object", w->d[i], d, moved);
+            w->found = true; w->last_d = d; w->found_at = done;
+            LOG("main", "front: object about %.0f mm ahead, stop in %.0f mm", d, d - w->gap0);
+            return done + d - w->gap0;
+        }
+        return -1;
+    }
+    return -1;
 }
 
 static int front_grab(void)
 {
     claws_for_looking();                   /* GRIP_LOOK_CLOSED: 0 = open the claws fully first, then measure; 1 = measure with the claws at the rest position */
-    int d = front_measure();
-    /* 2026-12-13: in this test there is always an object in front. Not seen at first → drive FRONT_STEP_MM forward and measure again, at most FRONT_STEP_MAX times.
-     * "Not seen" includes: no reading / too far / the 326 false reading / too close (< FRONT_MIN_MM: usually the ultrasonic sees the longer claws, and the object is hidden behind them).
-     * Measured: object at 30 cm, claws fully open still read 84 mm (the claws) → it used to just stop.
-     * Remember a too-close reading (blocked): if after driving forward the reading is clearly closer = the object is now between the claws, grab right away. */
-    int blocked = (d >= 0 && d < FRONT_MIN_MM) ? d : -1;
-    bool inside = false;
-    for (int step = 1; step <= FRONT_STEP_MAX; step++) {
-        bool ghost = d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM;
-        bool close = d >= 0 && d < FRONT_MIN_MM;
-        if (!(ghost || close || d < 0 || d > FRONT_MAX_MM)) break;
-        LOG("main", "front: no object seen (ultrasonic %d mm%s), drive %.0f mm forward and look again (%d/%d)",
-            d, ghost ? ", 326 ghost" : close ? ", too close: probably the claws" : "", FRONT_STEP_MM, step, FRONT_STEP_MAX);
-        move_result_t r = move_straight(FRONT_STEP_MM, SEARCH_APPROACH_SPEED);
-        if (r != MOVE_OK) { LOG("main", "front: drive %s", move_result_str(r)); return -1; }
-        d = front_measure();
-        if (blocked >= 0 && d >= 0 && d < blocked - 20) {
-            LOG("main", "front: reading dropped %d -> %d mm: the object is now between the claws", blocked, d);
-            inside = true;
-            break;
-        }
-        if (d >= 0 && d < FRONT_MIN_MM && blocked < 0) blocked = d;
-    }
-    if (!inside && d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM) {
-        LOG("main", "front: still only the 326 ghost reading (%d mm) after %d steps -> stop", d, FRONT_STEP_MAX);
+    if (GRIP_LOOK_CLOSED && gripper_open() != 0) LOG("main", "front: WARNING gripper_open failed");
+    print_pose("front start");
+    static front_watch_t w;
+    memset(&w, 0, sizeof w);
+    w.gap0 = GRAB_REACH_MM - US_OFFSET_MM - OBJ_RADIUS_MM;   /* object face → sensor when the object sits at the grab point */
+    w.prev_us = -999;
+    move_result_t r = move_straight_watch(FRONT_SEARCH_MAX_MM, SEARCH_APPROACH_SPEED, front_watch, &w);
+    if (r != MOVE_OK) { LOG("main", "front: drive %s", move_result_str(r)); return -1; }
+    if (!w.found) {
+        LOG("main", "front: no object confirmed after driving %.0f mm -> stop", FRONT_SEARCH_MAX_MM);
         return -1;
     }
-    if (!inside && d >= 0 && d < FRONT_MIN_MM) {
-        LOG("main", "front: still only %d mm after %d steps (the sensor sees the claws?) -> stop", d, FRONT_STEP_MAX);
-        return -1;
-    }
-    if (d < 0 || d > FRONT_MAX_MM) {
-        LOG("main", "front: still no object in front after %d steps (ultrasonic %d mm) -> stop", FRONT_STEP_MAX, d);
-        return -1;
-    }
-    /* 2026-12-13: when far away, drive in steps: first drive to FRONT_RECHECK_MM from the object, measure again (this corrects driving off course and a wrong position estimate), then drive the rest */
-    while (d > FRONT_RECHECK_MM + 50) {
-        double step = d - FRONT_RECHECK_MM;
-        LOG("main", "front: object about %d mm ahead, drive %.0f mm and measure again", d, step);
-        move_result_t r = move_straight(step, SEARCH_APPROACH_SPEED);
-        if (r != MOVE_OK) { LOG("main", "front: drive %s", move_result_str(r)); return -1; }
-        int d2 = front_measure();
-        int expect = (int)(d - step);                 /* after driving step, the object should be at this distance */
-        /* 2026-12-13 measured: 349 → drove 149 → read 349 again (a wrong reading) → drove 149 again → read 40 = the object was actually already in front of the claws, but was treated as "gone".
-         * Changed to: we really saw the object a moment ago and drove toward it, so
-         *   - very close reading (< FRONT_MIN_MM) = the object is already in front of the sensor → grab right away
-         *   - reading close to "what should be left" → use the new reading
-         *   - anything else (false reading, no reading, didn't get closer) → don't trust this reading, continue with the distance from odometry */
-        if (d2 >= 0 && d2 < FRONT_MIN_MM) {
-            LOG("main", "front: object now only %d mm in front of the sensor (expected about %d) -> grab here", d2, expect);
-            d = d2;
-            break;
-        }
-        if (d2 >= 0 && !front_bad_reading(d2) && abs(d2 - expect) <= 100) {
-            d = d2;
-        } else {
-            LOG("main", "front: reading %d mm does not match the %d mm expected after driving -> ignore it, use %d mm",
-                d2, expect, expect);
-            d = expect;
-        }
-    }
-    /* 2026-12-13: stop driving when the object is at the "grab gap" in front of the sensor = GRAB_REACH − US_OFFSET − radius (about 3 cm).
-     * Pressed against the sensor it actually can't be read (the sensor is 1 cm higher than the object). A reading already ≤ GRIP_US_HAS_MM = already in the claws */
-    double gap = GRAB_REACH_MM - US_OFFSET_MM - OBJ_RADIUS_MM;
-    double go = (double)d - gap;
-    if (go < 0) go = 0;
-    if (GRIP_LOOK_CLOSED && gripper_open() != 0) LOG("main", "front: WARNING gripper_open failed");   /* open only after measuring */
-    LOG("main", "front: object about %d mm ahead, drive %.0f mm", d, go);
-    if (go > 0) {
-        move_result_t r = move_straight(go, SEARCH_APPROACH_SPEED);
-        if (r != MOVE_OK) { LOG("main", "front: drive %s", move_result_str(r)); return -1; }
-    }
+    print_pose("front at grab");
     int g = grab_verified();
     LOG("main", "front: %s", g == 0 ? "GRABBED" : "missed");
     return g;

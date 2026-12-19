@@ -51,7 +51,7 @@
 #define GYRO_SCALE      1.007
 
 /* ---------- Chassis geometry (mm) ---------- */
-#define WHEEL_DIAMETER_MM    53.0    /* 2026-12-19 measured: straight 1000 → odometry 1005 mm, tape 950 mm (floor, not the field) → 56 × 950/1005 ≈ 53. Re-check on the field */
+#define WHEEL_DIAMETER_MM    56.0    /* 2026-12-19: back to the standard 56 (the 53 below was probably partly wheel slip at speed 700). Earlier the same day: straight 1000 → odometry 1005 mm, tape 950 mm (floor, not the field) → 56 × 950/1005 ≈ 53. Re-check on the field */
 #define AXLE_TRACK_MM        120.0   /* distance between the left and right wheel contact points; calibrate turning after measuring */
 #define COUNTS_PER_REV       360.0   /* EV3 motor tacho: 360 counts per turn */
 #define MM_PER_COUNT         (3.14159265358979323846 * WHEEL_DIAMETER_MM / COUNTS_PER_REV)
@@ -147,7 +147,7 @@
 #define STRIKE_GAP_MM        0.0     /* distance from the object's back edge to the club head's front edge. If the club is stopped by the block and can't reach the object → make it negative (e.g. -5) */
 #define LAUNCH_BACKOFF_MM    100.0   /* how far to reverse after putting the object down before turning: the object must be further from the axle than the claw turning radius 22 cm + object radius + margin */
 #define STRIKE_SPEED         250     /* speed of the last forward drive at parking spot 2 (the object slides past the claws into the club's path), count/s */
-#define GRAB_REACH_MM        175.0   /* 2026-12-13 measured: when holding, axle centre → object centre = 17.5 cm (object about 175 − 110 − 25 = 4 cm from the ultrasonic sensor) */
+#define GRAB_REACH_MM        183.0   /* 2026-12-19 (3rd): 183 → 203 → back to 183 (Felix). Earlier: measured holding, sensor front → object near face = 48 mm → 110 + 48 + 25 = 183. Before: 175, 2026-12-13 measured: when holding, axle centre → object centre = 17.5 cm (object about 175 − 110 − 25 = 4 cm from the ultrasonic sensor) */
 
 /* ---------- Searching for objects (search.c) ----------
  *   Method: turn slowly in place once, recording (heading, ultrasonic distance) while turning. Each reading is compared with "the distance the wall should be in this direction";
@@ -161,7 +161,7 @@
 #define SEARCH_P1_POINTS        { { 850.0, 280.0 }, { 820.0, 720.0 } }   /* phase 1 observation points, each ≥ 27 cm from the starting positions of all 5 objects */
 #define SEARCH_STEP_MM          300.0   /* phase 2 zig-zag search over the whole field: spacing of observation points. For "one turn every 10 cm" change to 100 (much slower) */
 #define SEARCH_SCAN_SPEED       90      /* wheel speed while scanning, count/s → about 42°/s, one turn takes about 8.5 s; about one ultrasonic reading every 2° */
-#define SEARCH_MAX_RANGE_MM     800.0   /* ultrasonic readings beyond this are not treated as objects (echoes from small 4 cm high things are unreliable that far) */
+#define SEARCH_MAX_RANGE_MM     170.0   /* 2026-12-19: 800 → 170 (floor echo at 189). Was 800. Original note: ultrasonic readings beyond this are not treated as objects (echoes from small 4 cm high things are unreliable that far) */
 #define SEARCH_WALL_MARGIN_MM   120.0   /* a reading must be this much closer than the "expected wall distance" to count as an object */
 #define SEARCH_EDGE_MARGIN_MM   20.0    /* estimated object centre closer than this to a wall → treated as a corner echo */
 #define US_BEAM_HALF_DEG        12.0    /* TODO ultrasonic beam half-angle: put a cube 40 cm in front, turn slowly and measure "the angle range where it is seen" / 2 */
@@ -171,7 +171,7 @@
 #define SEARCH_MIN_HITS         2       /* a stretch needs at least this many readings to count as an object (filters noise) */
 #define SEARCH_MAX_OBJ_WIDTH_MM 150.0   /* estimated width (after removing the beam) larger than this → not a game object (opponent robot, etc.) */
 #define OBJ_RADIUS_MM           25.0    /* cube / cylinder are both 5 cm wide: the ultrasonic hits the front, the centre is 2.5 cm further back */
-#define SEARCH_STANDOFF_MM      350.0   /* once found, first drive to "axle 35 cm from the object" and scan again up close (must be more than the claw turning radius ~25 cm) */
+#define SEARCH_STANDOFF_MM      270.0   /* 2026-12-19: 350 → 270 so the object face (270−110−25 = 135 mm) is inside the 170 mm range; still > claw turning radius ~25 cm. Was 350. Original note: once found, first drive to "axle 35 cm from the object" and scan again up close (must be more than the claw turning radius ~25 cm) */
 #define SEARCH_REFINE_HALF_DEG  25.0    /* close-up scan ±25° */
 #define SEARCH_REFINE_GATE_MM   150.0   /* close-up scan finds something further than this from the first estimate → treat as lost */
 #define SEARCH_APPROACH_SPEED   250     /* drive slowly into the claws for the last part */
@@ -181,11 +181,9 @@
 #define SEARCH_FAIL_RADIUS_MM   80.0    /* after 2 failed grabs at the same position, stop going there */
 
 /* ---------- Command front: grab the object right in front (2026-12-13) ---------- */
-#define FRONT_MIN_MM         100     /* reading closer than this = not the object to grab (usually the claws themselves), don't start */
-#define FRONT_MAX_MM         800     /* only an ultrasonic reading within this distance counts as "an object in front" (further away it easily sees a wall or something else) */
-#define FRONT_RECHECK_MM     200     /* object further than this: first drive until this distance is left, measure again, then drive the rest */
-#define FRONT_STEP_MM        100.0   /* 2026-12-13: no object seen at first → drive this far forward and measure again */
-#define FRONT_STEP_MAX       4       /* at most this many tries forward (4 × 10 cm = 40 cm), stop if still nothing */
+#define FRONT_MAX_MM         170     /* 2026-12-19: 800 → 170 (floor echo at 189, see US_MAX_VALID_MM). Was: 800. Original note: only an ultrasonic reading within this distance counts as "an object in front" (further away it easily sees a wall or something else) */
+#define FRONT_CONFIRM_MM     40.0    /* 2026-12-19: front confirms every reading by driving this far: a real object gets ~this much closer, a floor echo does not change */
+#define FRONT_SEARCH_MAX_MM  600.0   /* 2026-12-19: front gives up after driving this far without a confirmed object */
 #define FRONT_BACKOFF_MM     150.0   /* how far command front reverses after grabbing (frontcenter does not reverse) */
 
 /* ---------- Wall alignment / grab check (2026-12-12) ---------- */
@@ -202,15 +200,16 @@
 #define US_READ_EVERY        5       /* read the ultrasonic every 5 periods (hardware about 10–15 Hz) */
 
 /* ---------- Motion control ---------- */
-#define DRIVE_MAX_SPEED      700     /* tacho count/s (large motor max about 1050) */
+#define DRIVE_MAX_SPEED      300     /* 2026-12-19: 700 → 450 → 300, right wheel slipped on the floor (spun in place; wheels in the air were equal). Was: tacho count/s (large motor max about 1050) */
 #define DRIVE_MIN_SPEED      80
-#define DRIVE_ACCEL          1500.0  /* count/s^2, acceleration when starting */
+#define DRIVE_ACCEL          300.0   /* 2026-12-19: 1500 → 600 → 300, gentler start so the wheels do not slip. Was: count/s^2, acceleration when starting */
 #define DRIVE_DECEL          1200.0  /* count/s^2, deceleration before arriving */
 #define STRAIGHT_TOL_MM      3.0
 #define HEADING_KP           12.0    /* heading correction while driving straight: 12 count/s speed difference per 1° error */
 #define HEADING_KD           40.0
 #define HEADING_KI           20.0    /* 2026-12-19: integral term. With P only, a stronger motor leaves a constant heading error (~2°, drifted 35 mm right over 1 m); KI removes it */
 #define HEADING_I_MAX        100.0   /* anti-windup: the integral term adds at most this many count/s of speed difference */
+#define HEADING_CORR_FRAC    0.3     /* 2026-12-19: heading correction at most this fraction of the speed (was 0.5). When a wheel slips, a big correction only makes it spin more */
 #define TURN_MAX_SPEED       350
 #define TURN_HOLD_MAX_SPEED  220     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
 #define TURN_MIN_SPEED       60
@@ -223,7 +222,8 @@
 
 /* ---------- Position correction ---------- */
 #define US_MIN_VALID_MM      40
-#define US_MAX_VALID_MM      2000
+#define US_MAX_VALID_MM      175     /* 2026-12-19: was 2000. The sensor is 1 cm above the floor: its cone hits the floor ~19 cm ahead (fixed 189 mm echo, gone when the robot is lifted).
+                                      * Anything ≥ 175 is "nothing seen within range"; Felix accepts a 17 cm range and more scanning */
 #define US_GATE_MM           150.0   /* measured and expected differ too much → treated as seeing an object/opponent, not used */
 #define AXIS_ALIGN_TOL_DEG   8.0     /* the front must be roughly aligned with a coordinate axis to use the ultrasonic correction */
 
@@ -252,8 +252,8 @@
  *     - Rest position = GRIP_CLOSE_POS: before every ./robot run the claws must be here; the program turns them back here automatically before it ends.
  *       Exception: when game time runs out (motors locked) or the program crashes they are not turned back → adjust them back with ./grip_jog.sh before the next run.
  *   Whether something is held: use the ultrasonic sensor (the objects are hollow, the touch sensor may not get pressed; the touch sensor is no longer used for this). */
-#define GRIP_OPEN_POS        2370    /* 2026-12-19 re-measured with grip_jog.sh: claws stop opening at 2370 (beyond that the gears slip). Before: 2026-12-13 measured: fully open (motor degrees, counted from fully closed). 1800 was not fully open yet, needs 720° more → then the claws block the ultrasonic sensor */
-#define GRIP_CLOSE_POS       550     /* 2026-12-19 re-measured in one go with grip_jog.sh: fully open → just holding a game piece = 1820° → 2370 - 1820 = 550. Before: 2026-12-12 measured: position that holds the object (not fully closed, must not close tighter) */
+#define GRIP_OPEN_POS        2280    /* 2026-12-19 (2nd): at the mechanical stop (2370) the open claws block the ultrasonic (empty: 189 mm). 90° less = 2280: sensor clear (760–800 mm / far). Earlier: stop at 2370. Before: 2026-12-13 measured: fully open (motor degrees, counted from fully closed). 1800 was not fully open yet, needs 720° more → then the claws block the ultrasonic sensor */
+#define GRIP_CLOSE_POS       240     /* 2026-12-19 (8th): 600 → 510 → 420 → 510 → 420 → 330 → 240 (Felix: close 90° more), Felix: close 90° more each time to hold firmly. Before: 600, 2026-12-19 (2nd): grab = 1770° in from the stop (2370) → 600; open 2280 → grab 600 = 1680°. Earlier: 2026-12-19 re-measured in one go with grip_jog.sh: fully open → just holding a game piece = 1820° → 2370 - 1820 = 550, then +10° (Felix: a bit more gap). Before: 2026-12-12 measured: position that holds the object (not fully closed, must not close tighter) */
 /* 2026-12-13: when fully open the claws block the ultrasonic sensor (fully open reads a fixed 74 mm, claws at the rest position read 955 = can see ahead).
  *   1 = when looking for objects and measuring distance the claws stay at the rest position (GRIP_CLOSE_POS), open only just before reaching the object
  *   0 = old way: open the claws at the start */
