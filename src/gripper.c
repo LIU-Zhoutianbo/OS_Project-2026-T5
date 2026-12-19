@@ -39,11 +39,11 @@ int gripper_init(void)
     }
     pthread_mutex_lock(&grip_lock);
     /* 2026-12-19: the start area is a square and the robot only fits with the front claws OPEN, so by default they start open (GRIP_START_OPEN) */
-    hal_motor_reset_pos(MOTOR_GRIPPER, GRIP_START_OPEN ? GRIP_OPEN_POS : GRIP_CLOSE_POS);
+    hal_motor_reset_pos(MOTOR_GRIPPER, GRIP_START_OPEN ? GRIP_START_POS : GRIP_CLOSE_POS);
     ready = true;
     closed = !GRIP_START_OPEN;
     LOG("gripper", "claws assumed %s now (= %d); open = %d, closed = %d", GRIP_START_OPEN ? "OPEN" : "closed",
-        GRIP_START_OPEN ? GRIP_OPEN_POS : GRIP_CLOSE_POS, GRIP_OPEN_POS, GRIP_CLOSE_POS);
+        GRIP_START_OPEN ? GRIP_START_POS : GRIP_CLOSE_POS, GRIP_OPEN_POS, GRIP_CLOSE_POS);
     pthread_mutex_unlock(&grip_lock);
     return 0;
 }
@@ -146,7 +146,7 @@ int gripper_us_median(void)
     return v[n / 2];
 }
 
-#define PARK_POS (GRIP_START_OPEN ? GRIP_OPEN_POS : GRIP_CLOSE_POS)   /* where the claws must be at the next start-up */
+#define PARK_POS (GRIP_START_OPEN ? GRIP_START_POS : GRIP_CLOSE_POS)   /* where the claws must be at the next start-up */
 void gripper_park(void)
 {
     if (!ready) return;

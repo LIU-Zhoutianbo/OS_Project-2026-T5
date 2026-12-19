@@ -258,6 +258,9 @@
 #define GRIP_LOOK_CLOSED     0       /* 2026-12-13 changed back to 0: the claws will be made longer downward, and then the ultrasonic sees them at the rest position → open fully before measuring distance */
 #define GRIP_SPEED           600     /* count/s. 2026-12-13: 900 slips (motor reaches the position, the claws don't follow), 400 is fine; trying 600. If it slips change back to 500 or 400 */
 #define GRIP_START_OPEN      1       /* 2026-12-19: 1 = at the start position the claws are OPEN (they must be open to stay inside the square start area); 0 = closed at GRIP_CLOSE_POS */
+#define GRIP_START_POS       (GRIP_OPEN_POS)   /* 2026-12-19: motor angle of the claws at the START pose (counted from fully closed = 0). It does NOT have to be fully open: if the start pose is
+                                                * narrower than fully open (so the robot fits the square), put the measured angle here, e.g. #define GRIP_START_POS 2200.
+                                                * Measure it with tools/grip_jog.sh: close by hand to 0, jog to the start pose, press o and read the number. Keep the start pose the same every run. */
 #define GRIP_RANGE_DEG       ((GRIP_OPEN_POS) > (GRIP_CLOSE_POS) ? (GRIP_OPEN_POS) - (GRIP_CLOSE_POS) \
                                                                  : (GRIP_CLOSE_POS) - (GRIP_OPEN_POS))
 /* After grabbing, look at several ultrasonic readings in a row (gripper_has_ball). One reading counts as "something there" when:
