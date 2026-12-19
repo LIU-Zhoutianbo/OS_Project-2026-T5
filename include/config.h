@@ -227,6 +227,7 @@
 /* ---------- Motion control ---------- */
 #define DRIVE_MAX_SPEED      300     /* 2026-12-19: 700 → 450 → 300, right wheel slipped on the floor (spun in place; wheels in the air were equal). Was: tacho count/s (large motor max about 1050) */
 #define DRIVE_MIN_SPEED      80
+#define DRIVE_EMPTY_SPEED    DRIVE_MAX_SPEED   /* 2026-12-20 (Felix): legs with empty claws (back-offs, repositioning, approach to the standoff) at full speed, was DRIVE_MAX_SPEED / 2 */
 #define DRIVE_ACCEL          300.0   /* 2026-12-19: 1500 → 600 → 300, gentler start so the wheels do not slip. Was: count/s^2, acceleration when starting */
 #define DRIVE_DECEL          1200.0  /* count/s^2, deceleration before arriving */
 #define STRAIGHT_TOL_MM      3.0

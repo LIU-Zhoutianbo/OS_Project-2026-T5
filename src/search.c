@@ -435,7 +435,7 @@ int search_find(search_target_t *out)
                 LOG("search", "goto: %s at (%.0f, %.0f) th=%.0f, back off 10 cm and try next point",
                     move_result_str(r), p.x, p.y, p.theta);
                 /* 2026-12-12: stuck usually means the claws are pushing a wall and can't turn in place. Without backing off first, it gets stuck at the same place for the next point too, again and again */
-                if (r == MOVE_STALLED) move_straight(-100.0, DRIVE_MAX_SPEED / 2);
+                if (r == MOVE_STALLED) move_straight(-100.0, DRIVE_EMPTY_SPEED);
                 here_first = false;
                 continue;
             }
@@ -529,7 +529,7 @@ move_result_t search_approach(search_target_t *t)
     /* 1. face the object, drive (or reverse) until the axle is SEARCH_STANDOFF_MM from it */
     move_result_t r = move_turn_to(RAD2DEG(atan2(t->y - p.y, t->x - p.x)), TURN_MAX_SPEED);
     if (r != MOVE_OK) return r;
-    r = move_straight(hypot(t->x - p.x, t->y - p.y) - SEARCH_STANDOFF_MM, DRIVE_MAX_SPEED / 2);
+    r = move_straight(hypot(t->x - p.x, t->y - p.y) - SEARCH_STANDOFF_MM, DRIVE_EMPTY_SPEED);
     if (r != MOVE_OK) return r;
 
     /* 2. scan again up close ±SEARCH_REFINE_HALF_DEG to correct the bearing (a scan from far away has a big angle error) */

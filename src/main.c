@@ -185,7 +185,7 @@ static move_result_t strike_at_wall(void)
     LOG("main", "object placed at (%.0f, %.0f): centre %.0f mm from the left wall, %.0f mm from the midline", rox, roy, rox, MIDLINE_Y_MM - roy);
 
     /* back off along the drop heading, turn right to 90°, drive forward */
-    if ((r = move_straight(-STRIKE_BACK_MM, DRIVE_MAX_SPEED / 2)) != MOVE_OK) return r;
+    if ((r = move_straight(-STRIKE_BACK_MM, DRIVE_EMPTY_SPEED)) != MOVE_OK) return r;
     gripper_close();
     if ((r = move_turn_to(90.0, TURN_MAX_SPEED)) != MOVE_OK) return r;
     position_get(&p);
@@ -220,14 +220,14 @@ static move_result_t place_and_strike(bool go_to_spot)
     double txm = ox - ahead * ux - side * nx;
     double tym = oy - ahead * uy - side * ny;
 
-    r = move_straight(-LAUNCH_BACKOFF_MM, DRIVE_MAX_SPEED / 2);   /* claws leave the object, so turning won't sweep it */
+    r = move_straight(-LAUNCH_BACKOFF_MM, DRIVE_EMPTY_SPEED);   /* claws leave the object, so turning won't sweep it */
     if (r != MOVE_OK) return r;
     gripper_close();                          /* claws narrower: the object passes further from the claws on the left */
 
     r = move_turn_to(hd - 90.0, TURN_MAX_SPEED);                  /* turn right, front toward −n */
     if (r != MOVE_OK) return r;
     position_get(&p);
-    r = move_straight((p.x - txm) * nx + (p.y - tym) * ny, DRIVE_MAX_SPEED / 2);   /* drive right onto the lane line */
+    r = move_straight((p.x - txm) * nx + (p.y - tym) * ny, DRIVE_EMPTY_SPEED);   /* drive right onto the lane line */
     if (r != MOVE_OK) return r;
 
     r = move_turn_to(hd, TURN_MAX_SPEED);                         /* turn back to the direction used when dropping */
@@ -307,7 +307,7 @@ static move_result_t place_center(void)
     } else {
         LOG("main", "center: %s, object NOT placed", move_result_str(r));
     }
-    move_result_t b = move_straight(-PLACE_BACKOFF_MM, DRIVE_MAX_SPEED / 2);
+    move_result_t b = move_straight(-PLACE_BACKOFF_MM, DRIVE_EMPTY_SPEED);
     print_pose("center done");
     return r != MOVE_OK ? r : b;
 }
@@ -682,7 +682,7 @@ static int find_object(search_target_t *out)
         LOG("find", "go to observation point (%.0f, %.0f)", gx, gy);
         move_result_t m = search_goto(gx, gy, false);
         if (m == MOVE_ABORT_GAMEOVER) return -1;
-        if (m == MOVE_STALLED) move_straight(-100.0, DRIVE_MAX_SPEED / 2);   /* 爪子頂到牆：先退開再試下一個點 */
+        if (m == MOVE_STALLED) move_straight(-100.0, DRIVE_EMPTY_SPEED);   /* 爪子頂到牆：先退開再試下一個點 */
         else if (m != MOVE_OK) LOG("find", "goto: %s, scan from where we are", move_result_str(m));
     }
     return -1;
@@ -771,7 +771,7 @@ static void place_test(bool center)
         if (r == MOVE_ABORT_GAMEOVER) break;
         if (r != MOVE_OK) { LOG("main", "place failed: %s, search again", move_result_str(r)); continue; }
 
-        r = move_straight(-PLACE_BACKOFF_MM, DRIVE_MAX_SPEED / 2);
+        r = move_straight(-PLACE_BACKOFF_MM, DRIVE_EMPTY_SPEED);
         print_pose("backed off");
         LOG("main", "place test done: object left at (%.0f, %.0f), back off %.0f mm -> %s, %d s left",
             ox, oy, PLACE_BACKOFF_MM, move_result_str(r), game_time_left_ms() / 1000);
