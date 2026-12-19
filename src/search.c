@@ -497,7 +497,35 @@ move_result_t search_approach(search_target_t *t)
     r = move_turn_to(RAD2DEG(atan2(t->y - p.y, t->x - p.x)), TURN_MAX_SPEED / 2);
     if (r != MOVE_OK) return r;
     position_get(&p);
-    r = move_straight(hypot(t->x - p.x, t->y - p.y) - GRAB_REACH_MM, SEARCH_APPROACH_SPEED);
+    /* 2026-12-19: the last stretch used to be pure dead reckoning (a wrong GRAB_REACH_MM / odometry / bearing = claws close too far away or beside the object).
+     * Now: drive to SEARCH_FEEDBACK_MM before the grab point, read the ultrasonic, and drive the rest using the reading. */
+    double dist = hypot(t->x - p.x, t->y - p.y);
+    double to_grab = dist - GRAB_REACH_MM;                 /* odometry: how far to go until the object is at GRAB_REACH_MM */
+    if (to_grab > SEARCH_FEEDBACK_MM + 20.0) {
+        r = move_straight(to_grab - SEARCH_FEEDBACK_MM, SEARCH_APPROACH_SPEED);
+        if (r != MOVE_OK) return r;
+        position_get(&p);
+        dist = hypot(t->x - p.x, t->y - p.y);
+        to_grab = dist - GRAB_REACH_MM;
+        double expect = dist - US_OFFSET_MM - OBJ_RADIUS_MM;          /* where the object's front face should be, seen from the sensor */
+        int d = gripper_us_median();
+        for (int i = 1; i < 3 && (d < 0 || (d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM)); i++) {
+            sleep_ms(300);
+            d = gripper_us_median();
+        }
+        bool ghost = d >= SEARCH_US_GHOST_LO_MM && d <= SEARCH_US_GHOST_HI_MM;
+        if (d >= 0 && !ghost && fabs(d - expect) <= SEARCH_FEEDBACK_TOL_MM) {
+            double fixed = d - (GRAB_REACH_MM - US_OFFSET_MM - OBJ_RADIUS_MM);   /* same "grab gap" as front_grab */
+            LOG("search", "feedback: ultrasonic %d mm, expected %.0f mm -> drive %.0f mm (odometry said %.0f)", d, expect, fixed, to_grab);
+            to_grab = fixed;
+        } else if (d >= 0 && !ghost && d > expect + SEARCH_FEEDBACK_LOST_MM) {
+            LOG("search", "feedback: ultrasonic %d mm but the object should be at %.0f mm -> it is not ahead (bearing/position error), do not grab air", d, expect);
+            return MOVE_ERROR;
+        } else {
+            LOG("search", "feedback: ultrasonic %d mm%s, expected %.0f mm -> not reliable, use odometry (%.0f mm)", d, ghost ? " (326 ghost)" : "", expect, to_grab);
+        }
+    }
+    r = to_grab > 0 ? move_straight(to_grab, SEARCH_APPROACH_SPEED) : MOVE_OK;
     if (r == MOVE_OK) known_forget_near(t->x, t->y, 150.0);   /* it is about to be grabbed, no need to drive around it any more */
     return r;
 }

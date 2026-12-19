@@ -38,10 +38,12 @@ int gripper_init(void)
         return -1;
     }
     pthread_mutex_lock(&grip_lock);
-    hal_motor_reset_pos(MOTOR_GRIPPER, GRIP_CLOSE_POS);   /* rule: when the program starts the claws are at the rest position */
+    /* 2026-12-19: the start area is a square and the robot only fits with the front claws OPEN, so by default they start open (GRIP_START_OPEN) */
+    hal_motor_reset_pos(MOTOR_GRIPPER, GRIP_START_OPEN ? GRIP_OPEN_POS : GRIP_CLOSE_POS);
     ready = true;
-    closed = true;
-    LOG("gripper", "claws assumed at rest position now (= %d); open = %d", GRIP_CLOSE_POS, GRIP_OPEN_POS);
+    closed = !GRIP_START_OPEN;
+    LOG("gripper", "claws assumed %s now (= %d); open = %d, closed = %d", GRIP_START_OPEN ? "OPEN" : "closed",
+        GRIP_START_OPEN ? GRIP_OPEN_POS : GRIP_CLOSE_POS, GRIP_OPEN_POS, GRIP_CLOSE_POS);
     pthread_mutex_unlock(&grip_lock);
     return 0;
 }
@@ -144,6 +146,7 @@ int gripper_us_median(void)
     return v[n / 2];
 }
 
+#define PARK_POS (GRIP_START_OPEN ? GRIP_OPEN_POS : GRIP_CLOSE_POS)   /* where the claws must be at the next start-up */
 void gripper_park(void)
 {
     if (!ready) return;
@@ -155,19 +158,19 @@ void gripper_park(void)
     int last = 0, now = 0;
     hal_motor_get_pos(MOTOR_GRIPPER, &last);
     now = last;
-    hal_motor_run_to_abs(MOTOR_GRIPPER, GRIP_CLOSE_POS, GRIP_SPEED, STOP_HOLD);   /* HOLD: stops exactly, doesn't overshoot */
+    hal_motor_run_to_abs(MOTOR_GRIPPER, PARK_POS, GRIP_SPEED, STOP_HOLD);   /* HOLD: stops exactly, doesn't overshoot */
     /* Don't use motor_wait_done: after Ctrl+C, system_running() is already false, so it would return at once */
-    unsigned timeout = (unsigned)(abs(last - GRIP_CLOSE_POS) * 1000 / GRIP_SPEED) + 1000;
+    unsigned timeout = (unsigned)(abs(last - PARK_POS) * 1000 / GRIP_SPEED) + 1000;
     uint64_t t0 = now_ms(), moved = t0;
     while (now_ms() - t0 < timeout) {
         sleep_ms(20);
         hal_motor_get_pos(MOTOR_GRIPPER, &now);
-        if (abs(now - GRIP_CLOSE_POS) <= 3) break;
+        if (abs(now - PARK_POS) <= 3) break;
         if (abs(now - last) > 2) { last = now; moved = now_ms(); }
         else if (now_ms() - moved > 200) break;   /* blocked: still something in the claws? */
     }
     hal_motor_stop(MOTOR_GRIPPER, STOP_COAST);
-    LOG("gripper", "parked at %d (rest = %d)%s", now, GRIP_CLOSE_POS,
-        abs(now - GRIP_CLOSE_POS) > 20 ? " -- not at rest: fix it with ./grip_jog.sh before the next run" : "");
+    LOG("gripper", "parked at %d (rest = %d)%s", now, PARK_POS,
+        abs(now - PARK_POS) > 20 ? " -- not at rest: fix it with ./grip_jog.sh before the next run" : "");
     pthread_mutex_unlock(&grip_lock);
 }

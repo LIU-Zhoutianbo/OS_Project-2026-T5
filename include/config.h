@@ -175,6 +175,9 @@
 #define SEARCH_REFINE_HALF_DEG  25.0    /* close-up scan ±25° */
 #define SEARCH_REFINE_GATE_MM   150.0   /* close-up scan finds something further than this from the first estimate → treat as lost */
 #define SEARCH_APPROACH_SPEED   250     /* drive slowly into the claws for the last part */
+#define SEARCH_FEEDBACK_MM      90.0    /* 2026-12-19: last part of search_approach: stop this far (axle) before the final grab point, measure the ultrasonic, then drive the rest from the reading (not only odometry) */
+#define SEARCH_FEEDBACK_TOL_MM  60      /* reading within this of the expected distance = the object is where we think, use the reading to correct the last drive */
+#define SEARCH_FEEDBACK_LOST_MM 120     /* reading further than expected by this much (wall / nothing) = the object is not ahead: do not close the claws on air, return MOVE_ERROR */
 #define SEARCH_FAIL_RADIUS_MM   80.0    /* after 2 failed grabs at the same position, stop going there */
 
 /* ---------- Command front: grab the object right in front (2026-12-13) ---------- */
@@ -254,6 +257,7 @@
  *   0 = old way: open the claws at the start */
 #define GRIP_LOOK_CLOSED     0       /* 2026-12-13 changed back to 0: the claws will be made longer downward, and then the ultrasonic sees them at the rest position → open fully before measuring distance */
 #define GRIP_SPEED           600     /* count/s. 2026-12-13: 900 slips (motor reaches the position, the claws don't follow), 400 is fine; trying 600. If it slips change back to 500 or 400 */
+#define GRIP_START_OPEN      1       /* 2026-12-19: 1 = at the start position the claws are OPEN (they must be open to stay inside the square start area); 0 = closed at GRIP_CLOSE_POS */
 #define GRIP_RANGE_DEG       ((GRIP_OPEN_POS) > (GRIP_CLOSE_POS) ? (GRIP_OPEN_POS) - (GRIP_CLOSE_POS) \
                                                                  : (GRIP_CLOSE_POS) - (GRIP_OPEN_POS))
 /* After grabbing, look at several ultrasonic readings in a row (gripper_has_ball). One reading counts as "something there" when:

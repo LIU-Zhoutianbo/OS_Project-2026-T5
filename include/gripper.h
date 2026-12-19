@@ -3,7 +3,7 @@
  *
  * 2026-12-12: the gripper never gets stuck at the end of its travel, and forcing it fully closed bends the mechanism, so the angles are hard-coded in config.h:
  *   measured with "claws fully closed" = 0; fully open = GRIP_OPEN_POS; grab = GRIP_CLOSE_POS (not fully closed).
- *   Rest position = GRIP_CLOSE_POS: the claws must be here when the program starts; before it ends, gripper_park() turns them back here.
+ *   Start position (2026-12-19): the claws are OPEN (GRIP_START_OPEN 1, the robot only fits the square start area with open claws); before the old rule was rest = GRIP_CLOSE_POS; before it ends, gripper_park() turns them back here.
  * Whether something is held: use the ultrasonic sensor (when the object is between the two claws, the ultrasonic reading is very close).
  */
 #ifndef GRIPPER_H
@@ -11,7 +11,7 @@
 
 #include <stdbool.h>
 
-int  gripper_init(void);       /* take the current position as the rest position GRIP_CLOSE_POS */
+int  gripper_init(void);       /* take the current position as the start position: OPEN if GRIP_START_OPEN (default), else GRIP_CLOSE_POS */
 int  gripper_open(void);       /* release / open, turn to GRIP_OPEN_POS */
 int  gripper_close(void);      /* grab, turn to GRIP_CLOSE_POS, then HOLD to keep the grip */
 int  gripper_grab(void);       /* close + check with the ultrasonic; if nothing was grabbed it opens again and returns -1 */
