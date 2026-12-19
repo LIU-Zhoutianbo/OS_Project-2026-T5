@@ -24,7 +24,8 @@ typedef enum {
     MOVE_ABORT_GAMEOVER,   /* 3 minutes are up / program ending */
     MOVE_STALLED,          /* stuck (hit something) */
     MOVE_TIMEOUT,
-    MOVE_ERROR
+    MOVE_ERROR,
+    MOVE_BLOCKED           /* 2026-12-19: blocked for BLOCK_ESCAPE_MS, the robot already backed off the other way */
 } move_result_t;
 
 const char *move_result_str(move_result_t r);
@@ -35,6 +36,7 @@ void drive_stop(stop_mode_t mode);
 
 /* High level (blocking) */
 move_result_t move_straight(double mm, int max_speed);          /* mm < 0 = reverse */
+move_result_t move_straight_escape(double mm, int max_speed);   /* like move_straight, but keeps pushing; blocked > BLOCK_ESCAPE_MS → back off the other way, returns MOVE_BLOCKED */
 move_result_t move_turn(double deg, int max_speed);             /* positive = counter-clockwise (turn left) */
 move_result_t move_turn_to(double abs_deg, int max_speed);      /* turn to an absolute angle on the field */
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse);

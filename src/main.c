@@ -760,6 +760,25 @@ static void place_test(bool center)
 
 /* 2026-12-09: no longer picks up at fixed coordinates, finds objects with the ultrasonic sensor instead (search.c).
  * For now it does one thing: find → grab → drop at parking spot 1 → at parking spot 2 hit it with the side club toward the opponent's starting area. */
+/* 2026-12-19: at the end of the game drive back to the start area (the "origin"), facing the start heading.
+ * Goes around objects it has seen; a blocked path backs off the other way (move_straight_escape) and one retry is made. */
+static int return_home(void)
+{
+    LOG("main", "going home, %d s left", game_time_left_ms() / 1000);
+    const double hx = FX(HOME_X_MM), hy = START_Y_MM;
+    for (int attempt = 0; attempt < 3 && !game_is_over() && system_running(); attempt++) {
+        move_result_t r = search_goto(hx, hy, false);
+        if (r == MOVE_OK) {
+            move_turn_to(FTH(START_THETA_DEG), TURN_MAX_SPEED);
+            print_pose("home");
+            return 0;
+        }
+        LOG("main", "home: goto -> %s%s", move_result_str(r), attempt < 2 ? ", trying again" : "");
+        if (r == MOVE_ABORT_GAMEOVER) break;
+    }
+    return -1;
+}
+
 static void strategy_run(void)
 {
     print_pose("start");
@@ -771,6 +790,7 @@ static void strategy_run(void)
     int shots = 0;
     bool center_done = false;   /* 2026-12-12: the first object grabbed goes to the centre circle, only the later ones are struck */
     while (!game_is_over() && system_running()) {
+        if (game_time_left_ms() < RETURN_RESERVE_MS) { LOG("main", "only %d s left: stop looking for objects, go home", game_time_left_ms() / 1000); break; }
         claws_for_looking();                /* 2026-12-13: the sensor can only see ahead with the claws at the rest position; search_approach opens them when close to the object */
 
         search_target_t t;
@@ -801,20 +821,24 @@ static void strategy_run(void)
         LOG("main", "shot #%d done, %d scans so far", shots, search_scan_count());
     }
     LOG("main", "game over: %d shots, %d scans", shots, search_scan_count());
+    if (!game_is_over() && system_running()) return_home();
 }
 
 /* ------------------------------------------------------------------ */
 
 static void usage(const char *prog)
 {
-    printf("usage: %s [-s L|R] [-t sec] [-n] [-y] <command> [arg] [arg2]\n"
+    printf("usage: %s [-s L|R] [-t sec] [-d sec] [-n] [-y] <command> [arg] [arg2]\n"
            "  -s L|R   which side our start area is on, seen from our back line facing the midline\n"
            "           L = on our left (like Robot 1 in the rules), R = on our right (default: config.h)\n"
            "  -t sec   game duration (default %d)\n"
            "  -n       disable midline safety (bench tests only!)\n"
            "  -y       don't wait for ENTER before starting\n"
+           "  -d sec   start after a countdown of sec seconds, no keyboard needed (default 10 s when there is no terminal)\n"
            "commands:\n"
-           "  run              full game (default)\n"
+           "  run              full game (default); at the end it drives back to the start area\n"
+           "  home             drive back to the start area (HOME_X_MM, START_Y_MM) and face the start heading\n"
+           "  escape <mm>      drive; if blocked %d s, back off the other way (try it against a fence)\n"
            "  sensors [sec]    print sensor values (default 5 s)\n"
            "  straight <mm>    drive straight (negative = backward)\n"
            "  turn <deg>       turn in place (positive = left / CCW)\n"
@@ -833,15 +857,16 @@ static void usage(const char *prog)
            "  frontcenter      grab the object in front, then put it in the center target\n"
            "  midline          drive toward the midline, safety must stop it\n"
            "  timer            idle until game timer stops everything\n",
-           prog, GAME_DURATION_S);
+           prog, GAME_DURATION_S, BLOCK_ESCAPE_MS / 1000);
 }
 
 int main(int argc, char **argv)
 {
     int duration = GAME_DURATION_S;
     bool midline = true, wait_enter = true;
+    int start_delay = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "s:t:nyh")) != -1) {
+    while ((opt = getopt(argc, argv, "s:t:d:nyh")) != -1) {
         switch (opt) {
         case 's':
             if (optarg[0] == 'L' || optarg[0] == 'l')      g_field_side = SIDE_LEFT;
@@ -851,6 +876,7 @@ int main(int argc, char **argv)
         case 't': duration = atoi(optarg); break;
         case 'n': midline = false; break;
         case 'y': wait_enter = false; break;
+        case 'd': start_delay = atoi(optarg); wait_enter = false; break;
         default: usage(argv[0]); return 1;
         }
     }
@@ -881,10 +907,17 @@ int main(int argc, char **argv)
     if (need_grip) gripper_init();
     if (need_launch) launcher_init();
 
-    if (wait_enter && (!strcmp(cmd, "run") || !strcmp(cmd, "place") || !strcmp(cmd, "center") ||
-                        !strcmp(cmd, "test4") || !strcmp(cmd, "test5"))) {
-        printf(">>> press ENTER to start the game <<<\n");
-        getchar();
+    const bool game_cmd = !strcmp(cmd, "run") || !strcmp(cmd, "place") || !strcmp(cmd, "center") ||
+                          !strcmp(cmd, "test4") || !strcmp(cmd, "test5");
+    if (game_cmd) {
+        /* 2026-12-19: run without a keyboard (started from the brick menu): there is no terminal, so count down instead of waiting for ENTER */
+        if (start_delay <= 0 && wait_enter && !isatty(STDIN_FILENO)) start_delay = 10;
+        if (start_delay > 0) {
+            for (int i = start_delay; i > 0 && system_running(); i--) { LOG("main", "starting in %d s - hands off the robot", i); sleep_ms(1000); }
+        } else if (wait_enter) {
+            printf(">>> press ENTER to start the game <<<\n");
+            getchar();
+        }
     }
     safety_start(midline);
     game_timer_start(duration);
@@ -902,6 +935,12 @@ int main(int argc, char **argv)
         }
     } else if (!strcmp(cmd, "frontcenter")) {
         front_center_test();
+    } else if (!strcmp(cmd, "home")) {
+        return_home();
+    } else if (!strcmp(cmd, "escape")) {
+        move_result_t r = move_straight_escape(arg, DRIVE_MAX_SPEED / 2);
+        LOG("main", "escape %.0f mm -> %s", arg, move_result_str(r));
+        print_pose("end");
     } else if (!strcmp(cmd, "test4")) {
         test4_front_strike();
     } else if (!strcmp(cmd, "test5")) {

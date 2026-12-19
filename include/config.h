@@ -199,14 +199,14 @@
 #define US_READ_EVERY        5       /* read the ultrasonic every 5 periods (hardware about 10–15 Hz) */
 
 /* ---------- Motion control ---------- */
-#define DRIVE_MAX_SPEED      700     /* tacho count/s (large motor max about 1050) */
+#define DRIVE_MAX_SPEED      450     /* tacho count/s (large motor max about 1050). 2026-12-19: 700 -> 450, the professor said the robot is a bit too fast (estimate, tune on the real robot) */
 #define DRIVE_MIN_SPEED      80
-#define DRIVE_ACCEL          1500.0  /* count/s^2, acceleration when starting */
-#define DRIVE_DECEL          1200.0  /* count/s^2, deceleration before arriving */
+#define DRIVE_ACCEL          900.0   /* count/s^2, acceleration when starting (2026-12-19: was 1500, softer start) */
+#define DRIVE_DECEL          900.0   /* count/s^2, deceleration before arriving (2026-12-19: was 1200) */
 #define STRAIGHT_TOL_MM      3.0
 #define HEADING_KP           12.0    /* heading correction while driving straight: 12 count/s speed difference per 1° error */
 #define HEADING_KD           40.0
-#define TURN_MAX_SPEED       350
+#define TURN_MAX_SPEED       220     /* 2026-12-19: was 350, the turns were too fast */
 #define TURN_MIN_SPEED       60
 #define TURN_KP              6.0
 #define TURN_TOL_DEG         1.0
@@ -280,5 +280,14 @@
 #define LAUNCH_ANGLE_DEG     170     /* TODO measure: where to brake in the swing (must be > LAUNCH_HIT_DEG, and must not hit the body or the floor) */
 #define LAUNCH_POWER_PCT     100     /* swing speed, % of top speed. Force = club head speed: making the club longer works best */
 #define LAUNCH_RETURN_SPEED  200     /* speed back to the ready position (count/s) */
+
+
+/* ---------- 2026-12-19: blocked for a long time → back off the other way; go back to the start at the end ---------- */
+#define BLOCK_ESCAPE_MS        5000    /* blocked this long (fence, object, opponent) -> back off the other way */
+#define BLOCK_PROGRESS_MM      30.0    /* moving at least this far between two stalls restarts the blocked timer */
+#define BLOCK_RETRY_PAUSE_MS   300     /* wait this long after a stall before pushing again */
+#define ESCAPE_BACKOFF_MM      150.0   /* how far to go the other way */
+#define RETURN_RESERVE_MS      30000   /* no new object when less than this is left: drive back to the start area */
+#define HOME_X_MM              170.0   /* "home" = where start_from_wall() leaves the robot (Robot 1 view), inside the start area */
 
 #endif
