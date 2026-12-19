@@ -51,7 +51,7 @@
 #define GYRO_SCALE      1.007
 
 /* ---------- Chassis geometry (mm) ---------- */
-#define WHEEL_DIAMETER_MM    56.0    /* standard EV3 tyre 56x28 */
+#define WHEEL_DIAMETER_MM    53.0    /* 2026-12-19 measured: straight 1000 → odometry 1005 mm, tape 950 mm (floor, not the field) → 56 × 950/1005 ≈ 53. Re-check on the field */
 #define AXLE_TRACK_MM        120.0   /* distance between the left and right wheel contact points; calibrate turning after measuring */
 #define COUNTS_PER_REV       360.0   /* EV3 motor tacho: 360 counts per turn */
 #define MM_PER_COUNT         (3.14159265358979323846 * WHEEL_DIAMETER_MM / COUNTS_PER_REV)
@@ -209,6 +209,8 @@
 #define STRAIGHT_TOL_MM      3.0
 #define HEADING_KP           12.0    /* heading correction while driving straight: 12 count/s speed difference per 1° error */
 #define HEADING_KD           40.0
+#define HEADING_KI           20.0    /* 2026-12-19: integral term. With P only, a stronger motor leaves a constant heading error (~2°, drifted 35 mm right over 1 m); KI removes it */
+#define HEADING_I_MAX        100.0   /* anti-windup: the integral term adds at most this many count/s of speed difference */
 #define TURN_MAX_SPEED       350
 #define TURN_HOLD_MAX_SPEED  220     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
 #define TURN_MIN_SPEED       60
@@ -250,8 +252,8 @@
  *     - Rest position = GRIP_CLOSE_POS: before every ./robot run the claws must be here; the program turns them back here automatically before it ends.
  *       Exception: when game time runs out (motors locked) or the program crashes they are not turned back → adjust them back with ./grip_jog.sh before the next run.
  *   Whether something is held: use the ultrasonic sensor (the objects are hollow, the touch sensor may not get pressed; the touch sensor is no longer used for this). */
-#define GRIP_OPEN_POS        2520    /* 2026-12-13 measured: fully open (motor degrees, counted from fully closed). 1800 was not fully open yet, needs 720° more → then the claws block the ultrasonic sensor */
-#define GRIP_CLOSE_POS       690     /* 2026-12-12 measured: position that holds the object (not fully closed, must not close tighter) */
+#define GRIP_OPEN_POS        2370    /* 2026-12-19 re-measured with grip_jog.sh: claws stop opening at 2370 (beyond that the gears slip). Before: 2026-12-13 measured: fully open (motor degrees, counted from fully closed). 1800 was not fully open yet, needs 720° more → then the claws block the ultrasonic sensor */
+#define GRIP_CLOSE_POS       550     /* 2026-12-19 re-measured in one go with grip_jog.sh: fully open → just holding a game piece = 1820° → 2370 - 1820 = 550. Before: 2026-12-12 measured: position that holds the object (not fully closed, must not close tighter) */
 /* 2026-12-13: when fully open the claws block the ultrasonic sensor (fully open reads a fixed 74 mm, claws at the rest position read 955 = can see ahead).
  *   1 = when looking for objects and measuring distance the claws stay at the rest position (GRIP_CLOSE_POS), open only just before reaching the object
  *   0 = old way: open the claws at the start */

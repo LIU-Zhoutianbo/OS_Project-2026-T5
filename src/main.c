@@ -963,9 +963,18 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "square")) {
         double side = arg ? arg : 300;
         move_straight(200, DRIVE_MAX_SPEED);  /* move away from the back line first, so it doesn't hit the wall on the way back */
+        /* 2026-12-19: absolute headings (move_turn_to) like the game code, so the ±1° of each turn does not add up,
+         * and the pose after every side / turn is logged to see which step goes crooked */
+        pose_t p0;
+        position_get(&p0);
         for (int i = 0; i < 4 && system_running(); i++) {
+            char label[16];
             move_straight(side, DRIVE_MAX_SPEED);
-            move_turn(-90, TURN_MAX_SPEED);   /* go round clockwise, stay in our half */
+            snprintf(label, sizeof label, "side %d", i + 1);
+            print_pose(label);
+            move_turn_to(wrap_deg(p0.theta - 90.0 * (i + 1)), TURN_MAX_SPEED);   /* go round clockwise, stay in our half */
+            snprintf(label, sizeof label, "turn %d", i + 1);
+            print_pose(label);
         }
     } else if (!strcmp(cmd, "wall")) {
         move_straight(200, DRIVE_MAX_SPEED);

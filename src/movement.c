@@ -101,6 +101,11 @@ move_result_t move_straight(double mm, int max_speed)
     const uint64_t t0 = now_ms();
     const uint64_t timeout = (uint64_t)(target / (DRIVE_MIN_SPEED * MM_PER_COUNT) * 1000.0) + 2000;
     uint64_t progress_t = t0;
+    /* 2026-12-19: the integral is remembered between straights (one value per direction): the motor difference is a property of
+     * the robot, so the next straight starts with the right correction instead of swinging right first */
+    static double integ_mem[2];
+    const int di = dir > 0 ? 0 : 1;
+    double integ = integ_mem[di];
     double progress_mm = 0, prev_err = 0;
     struct timespec next;
     periodic_init(&next);
@@ -123,7 +128,11 @@ move_result_t move_straight(double mm, int max_speed)
 
         /* 航向 PD：err > 0 表示偏右了，要往左修（右輪加速） */
         double err = h0 - position_heading_cont();
-        double corr = HEADING_KP * err + HEADING_KD * (err - prev_err);
+        /* 2026-12-19: + integral term, removes the steady heading error a P-only loop leaves when one motor is stronger */
+        integ = clampd(integ + err * CONTROL_PERIOD_MS / 1000.0, -HEADING_I_MAX / HEADING_KI, HEADING_I_MAX / HEADING_KI);
+        /* the motor difference grows with speed, so the integral part is scaled by v / vmax: at the slow end of a straight it
+         * no longer gives a large fixed speed difference (that turned the robot 2–4° left at the end of every side) */
+        double corr = HEADING_KP * err + HEADING_KI * integ * (v / vmax) + HEADING_KD * (err - prev_err);
         prev_err = err;
         corr = clampd(corr, -0.5 * v, 0.5 * v);
 
@@ -138,6 +147,7 @@ move_result_t move_straight(double mm, int max_speed)
 
         periodic_wait(&next, CONTROL_PERIOD_MS);
     }
+    integ_mem[di] = integ;
     return finish(MOVE_OK);
 }
 
