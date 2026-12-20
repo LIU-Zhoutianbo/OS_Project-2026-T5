@@ -435,7 +435,7 @@ int search_find(search_target_t *out)
                 LOG("search", "goto: %s at (%.0f, %.0f) th=%.0f, back off 10 cm and try next point",
                     move_result_str(r), p.x, p.y, p.theta);
                 /* 2026-12-12: stuck usually means the claws are pushing a wall and can't turn in place. Without backing off first, it gets stuck at the same place for the next point too, again and again */
-                if (r == MOVE_STALLED) move_straight(-100.0, DRIVE_EMPTY_SPEED);
+                if (r == MOVE_STALLED) move_back_off(100.0, DRIVE_EMPTY_SPEED);
                 here_first = false;
                 continue;
             }

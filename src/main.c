@@ -72,7 +72,7 @@ static move_result_t place_object(bool go_to_spot, double *hd_out, double *ox_ou
         if (r == MOVE_STALLED) {
             /* common case: the object was grabbed next to a wall and the claws hit the wall when turning in place. Reverse away from the wall first and try again */
             LOG("main", "goto place spot: stalled, back off and retry");
-            move_straight(-100.0, DRIVE_MAX_SPEED / 2);
+            move_back_off(100.0, DRIVE_MAX_SPEED / 2);   /* holding the object */
             r = search_goto(FX(px_r1), py, false);   /* 2026-12-19 (Felix): drive forward with the object, no reversing */
         }
         if (r != MOVE_OK) { LOG("main", "goto place spot: %s", move_result_str(r)); return r; }
@@ -138,6 +138,15 @@ static void settle_and_fire(void)
  *      T is only ~19 cm from the wall, where a full turn in place would hit it with the claws. So: back off east, drive south to P
  *      (far enough from the wall to turn), drive to Q = T − STRIKE_RUNUP_MM (the claws are still behind the object), make the small
  *      turn to exactly 90° (front swings away from the wall), drive straight north into T: the object passes along the left side. */
+/* 2026-12-20: the way to the drop spot stayed blocked twice (opponent in the way): put the object down here and go on.
+ * With the object in the claws the ultrasonic only sees the object, so searching while holding it is useless. It is found again later. */
+static void give_up_object(void)
+{
+    LOG("main", "could not deliver the object, put it down here and search again");
+    gripper_open();
+    move_back_off(FRONT_BACKOFF_MM, DRIVE_EMPTY_SPEED);
+}
+
 static int g_wall_strike = -1;   /* 2026-12-19: -w 0 / -w 1 on the command line; -1 = default for the field (STRIKE_WALL_FIELD1/2) */
 
 static move_result_t goto_drop(double x, double y)
@@ -145,7 +154,7 @@ static move_result_t goto_drop(double x, double y)
     move_result_t r = search_goto(x, y, false);   /* 2026-12-19 (Felix): turn and drive forward with the object, never reverse there */
     if (r == MOVE_STALLED) {
         LOG("main", "goto drop spot: stalled, back off and retry");
-        move_straight(-100.0, DRIVE_MAX_SPEED / 2);
+        move_back_off(100.0, DRIVE_MAX_SPEED / 2);   /* holding the object */
         r = search_goto(x, y, false);
     }
     if (r != MOVE_OK) LOG("main", "goto drop spot: %s", move_result_str(r));
@@ -724,7 +733,7 @@ static int find_object(search_target_t *out)
         LOG("find", "go to observation point (%.0f, %.0f)", gx, gy);
         move_result_t m = search_goto(gx, gy, false);
         if (m == MOVE_ABORT_GAMEOVER) return -1;
-        if (m == MOVE_STALLED) move_straight(-100.0, DRIVE_EMPTY_SPEED);   /* 爪子頂到牆：先退開再試下一個點 */
+        if (m == MOVE_STALLED) move_back_off(100.0, DRIVE_EMPTY_SPEED);   /* 爪子頂到牆：先退開再試下一個點 */
         else if (m != MOVE_OK) LOG("find", "goto: %s, scan from where we are", move_result_str(m));
     }
     return -1;
@@ -872,6 +881,11 @@ static void strategy_run(void)
         }
         if (!center_done) {
             move_result_t cr = place_center();
+            if (cr != MOVE_OK && cr != MOVE_ABORT_GAMEOVER && gripper_is_closed()) {
+                LOG("main", "center failed (%s) with the object still held, try once more", move_result_str(cr));
+                cr = place_center();
+            }
+            if (cr != MOVE_OK && cr != MOVE_ABORT_GAMEOVER && gripper_is_closed()) give_up_object();
             if (cr == MOVE_ABORT_GAMEOVER) break;
             if (cr != MOVE_OK) { LOG("main", "center failed: %s, search again", move_result_str(cr)); continue; }
             center_done = true;
@@ -879,6 +893,11 @@ static void strategy_run(void)
             continue;
         }
         move_result_t sr = place_and_strike(true);
+        if (sr != MOVE_OK && sr != MOVE_ABORT_GAMEOVER && gripper_is_closed()) {
+            LOG("main", "place/strike failed (%s) with the object still held, try once more", move_result_str(sr));
+            sr = place_and_strike(true);
+        }
+        if (sr != MOVE_OK && sr != MOVE_ABORT_GAMEOVER && gripper_is_closed()) give_up_object();
         if (sr == MOVE_ABORT_GAMEOVER) break;
         if (sr != MOVE_OK) { LOG("main", "place/strike failed: %s, search again", move_result_str(sr)); continue; }
         shots++;

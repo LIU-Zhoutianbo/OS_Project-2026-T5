@@ -294,6 +294,10 @@
  *   1 = when looking for objects and measuring distance the claws stay at the rest position (GRIP_CLOSE_POS), open only just before reaching the object
  *   0 = old way: open the claws at the start */
 #define GRIP_LOOK_CLOSED     0       /* 2026-12-13 changed back to 0: the claws will be made longer downward, and then the ultrasonic sees them at the rest position → open fully before measuring distance */
+#define GRIP_RECAL           1       /* 2026-12-20: 1 = after an event that may have knocked the claws (blocked in front, a turn blocked, an open that got stuck), the next open first runs past the fully-open stop (the gears slip there) and re-zeroes. Not done routinely (wear) */
+#define GRIP_STOP_POS        2370    /* the fully-open mechanical stop (measured 2026-12-19) */
+#define GRIP_RECAL_OVERRUN   300     /* turn this much past the stop: corrects up to this much error. About 1 s extra per open at GRIP_RECAL_SPEED */
+#define GRIP_RECAL_SPEED     300     /* slow, so the slipping gears are not hammered */
 #define GRIP_SPEED           600     /* count/s. 2026-12-13: 900 slips (motor reaches the position, the claws don't follow), 400 is fine; trying 600. If it slips change back to 500 or 400 */
 #define GRIP_START_OPEN      1       /* 2026-12-19: 1 = at the start position the claws are OPEN (they must be open to stay inside the square start area); 0 = closed at GRIP_CLOSE_POS */
 #define GRIP_START_POS       (GRIP_OPEN_POS)   /* 2026-12-19: motor angle of the claws at the START pose (counted from fully closed = 0). It does NOT have to be fully open: if the start pose is
@@ -328,14 +332,19 @@
 #define LAUNCH_DIRECT        1       /* 2026-12-19: 1 = swing with raw motor power (LAUNCH_POWER_PCT % duty, no speed regulation): stronger hit. 0 = old regulated run to LAUNCH_ANGLE_DEG */
 #define LAUNCH_WINDUP_DEG    90      /* 2026-12-20: 60 → 90 (Felix: object still slides too short). 2026-12-19: before a direct swing, pull the club this many degrees further back (slowly) for a longer run-up. Watch that it does not hit the body; 0 = off */
 #define LAUNCH_DIRECT_BRAKE_DEG 140  /* 2026-12-19: with LAUNCH_DIRECT, brake when the club passes this angle (it overshoots; check the log "stopped at" stays well clear of the body/floor) */
+#define LAUNCH_RELOAD_TRIES  3       /* 2026-12-20: tries to bring the club back to the ready position after a swing */
+#define LAUNCH_READY_TOL_DEG 8       /* 2026-12-20: club counts as "at the ready position" within this many degrees */
 #define LAUNCH_RETURN_SPEED  200     /* speed back to the ready position (count/s) */
 
 
 /* ---------- 2026-12-19: blocked for a long time → back off the other way; go back to the start at the end ---------- */
-#define BLOCK_ESCAPE_MS        5000    /* blocked this long (fence, object, opponent) -> back off the other way */
+#define BLOCK_ESCAPE_MS        3000    /* 2026-12-20: 5000 → 3000. blocked this long (fence, object, opponent) -> back off the other way */
 #define BLOCK_PROGRESS_MM      30.0    /* moving at least this far between two stalls restarts the blocked timer */
 #define BLOCK_RETRY_PAUSE_MS   300     /* wait this long after a stall before pushing again */
 #define ESCAPE_BACKOFF_MM      150.0   /* how far to go the other way */
+#define ESCAPE_SIDESTEP_DEG    50.0    /* 2026-12-20: after backing off, turn this much toward the more open side ... */
+#define ESCAPE_SIDESTEP_MM     200.0   /* ... and drive this far, so the next try passes beside the obstacle */
+#define ESCAPE_ATTEMPTS        2       /* escapes per goal before giving it up (the caller picks another goal) */
 #define RETURN_RESERVE_MS      30000   /* no new object when less than this is left: drive back to the start area */
 #define HOME_X_MM              170.0   /* "home" = where start_from_wall() leaves the robot (Robot 1 view), inside the start area */
 

@@ -9,6 +9,7 @@
 #include "hal.h"
 #include "config.h"
 #include "common.h"
+#include <stdlib.h>
 
 /* There is only one club, so only one move at a time */
 static pthread_mutex_t launch_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -41,9 +42,20 @@ int launcher_reload(void)
 {
     if (!ready) return -1;
     pthread_mutex_lock(&launch_lock);
-    int rc = hal_motor_run_to_abs(MOTOR_LAUNCHER, 0, LAUNCH_RETURN_SPEED, STOP_HOLD);
-    if (rc == 0) rc = motor_wait_done(MOTOR_LAUNCHER, 0, 2000);
+    /* 2026-12-20 (Felix): after every swing the club must be back at the ready position. motor_wait_done also returns when the club is
+     * blocked half-way (object, body), so check where it really is and push again, at most LAUNCH_RELOAD_TRIES times */
+    int rc = 0, pos = 0;
+    for (int i = 0; i < LAUNCH_RELOAD_TRIES; i++) {
+        rc = hal_motor_run_to_abs(MOTOR_LAUNCHER, 0, LAUNCH_RETURN_SPEED, STOP_HOLD);
+        if (rc == 0) rc = motor_wait_done(MOTOR_LAUNCHER, 0, 2000);
+        hal_motor_get_pos(MOTOR_LAUNCHER, &pos);
+        if (abs(pos) <= LAUNCH_READY_TOL_DEG) break;
+        LOG("launcher", "return: club stopped at %d deg, not at the ready position (blocked?), try again", pos);
+        sleep_ms(300);
+    }
     hal_motor_stop(MOTOR_LAUNCHER, STOP_HOLD);       /* 2026-12-13: HOLD after pulling back, so the next swing starts from the same position */
+    if (abs(pos) > LAUNCH_READY_TOL_DEG) { LOG("launcher", "return: club still at %d deg, re-checked before the next swing", pos); rc = -1; }
+    else LOG("launcher", "club back at the ready position (%d deg)", pos);
     pthread_mutex_unlock(&launch_lock);
     return rc;
 }
@@ -53,6 +65,11 @@ int launcher_fire(int power_pct)
     if (!ready) return -1;
     power_pct = clampi(power_pct, 10, 100);
     int speed = hal_motor_max_speed(MOTOR_LAUNCHER) * power_pct / 100;
+
+    /* 2026-12-20: make sure the club starts from the ready position (the last return may have been blocked) */
+    int p_now = 0;
+    hal_motor_get_pos(MOTOR_LAUNCHER, &p_now);
+    if (abs(p_now) > LAUNCH_READY_TOL_DEG) { LOG("launcher", "club at %d deg before the swing, bring it back first", p_now); launcher_reload(); }
 
     pthread_mutex_lock(&launch_lock);
     uint64_t t0 = now_ms();

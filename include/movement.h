@@ -43,6 +43,7 @@ move_result_t move_straight_escape(double mm, int max_speed);   /* like move_str
 move_result_t move_turn(double deg, int max_speed);             /* positive = counter-clockwise (turn left) */
 move_result_t move_turn_to(double abs_deg, int max_speed);      /* turn to an absolute angle on the field */
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse);
+move_result_t move_back_off(double mm, int speed);   /* reverse mm, but never into a fence behind (shorter if there is no room) */
 move_result_t move_until_stall(int speed, unsigned timeout_ms, double max_mm);  /* for hitting a wall: stuck = MOVE_OK */
 move_result_t move_until_touch(int speed, unsigned timeout_ms, double max_mm);  /* for hitting a wall: rear touch sensor pressed = MOVE_OK */
 

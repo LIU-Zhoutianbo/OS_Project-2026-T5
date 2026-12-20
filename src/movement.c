@@ -185,6 +185,98 @@ static bool body_near_fence(const pose_t *p, double margin)
     return false;
 }
 
+/* 2026-12-20 (Felix): a complete escape when blocked (opponent robot, fence, an object we did not see).
+ * How far the robot can drive from pose p in direction dir (+1 forward, -1 backward) before a corner of the body (claws included)
+ * comes within 30 mm of a fence or the axle comes near the midline. Only fences and the midline are known; an opponent is not. */
+/* the axle must stay behind this y, so the wheel edge stays out of the slow-down zone before the midline */
+#define ESCAPE_AXLE_Y_MAX  (MIDLINE_Y_MM - MIDLINE_AXLE_WARN_MM - WHEEL_OUTER_HALF_MM)
+
+static double free_run(const pose_t *p, int dir, double want)
+{
+    const double c = cos(DEG2RAD(p->theta)), sn = sin(DEG2RAD(p->theta));
+    double run = 0;
+    for (double d = 10.0; d <= want; d += 10.0) {
+        pose_t q = *p;
+        q.x += dir * d * c; q.y += dir * d * sn;
+        if (body_near_fence(&q, 30.0) || q.y > ESCAPE_AXLE_Y_MAX) break;
+        run = d;
+    }
+    return run;
+}
+
+/* how much space there is around an axle position: distance to the nearest fence or to the slow-down zone before the midline */
+static double openness(double x, double y)
+{
+    double m = fmin(x, FIELD_WIDTH_MM - x);
+    m = fmin(m, y);
+    return fmin(m, ESCAPE_AXLE_Y_MAX - y);
+}
+
+move_result_t move_back_off(double mm, int speed)
+{
+    pose_t p;
+    position_get(&p);
+    double room = free_run(&p, -1, mm);
+    if (room < 20.0) {
+        LOG("move", "back off %.0f mm: no room behind (fence), stay", mm);
+        return MOVE_OK;
+    }
+    if (room < mm) LOG("move", "back off: only %.0f of %.0f mm, a fence is behind", room, mm);
+    return move_straight(-room, speed);
+}
+
+/* Blocked while driving in direction dir:
+ *   1. back off the other way, only as far as there is room (never into a fence);
+ *   2. if that is blocked too (pushed from both sides), say so and go on with step 3;
+ *   3. side-step: turn ESCAPE_SIDESTEP_DEG to the side with more open space (away from the fences and the midline), drive up to
+ *      ESCAPE_SIDESTEP_MM, so that the next try passes beside the obstacle instead of hitting it again.
+ * The caller (move_goto) then turns toward its goal again and retries from there. */
+static move_result_t escape_from_block(int dir, int speed)
+{
+    pose_t b;
+    position_get(&b);
+    const bool fence = body_near_fence(&b, 45.0);
+    if (dir > 0) gripper_request_recal("blocked in front");
+    double room = free_run(&b, -dir, ESCAPE_BACKOFF_MM);
+    LOG("move", "ESCAPE: blocked %s by %s at (%.0f, %.0f) %.0f deg -> back off %.0f mm",
+        dir > 0 ? "in front" : "behind", fence ? "a fence (or position error)" : "an obstacle (opponent / object)",
+        b.x, b.y, b.theta, room);
+    if (room >= 20.0) {
+        move_result_t e = move_straight(-dir * room, speed);
+        if (e == MOVE_ABORT_GAMEOVER || e == MOVE_ABORT_SAFETY) return e;
+        if (e == MOVE_STALLED) LOG("move", "ESCAPE: backing off is blocked too (stuck between two things), try a side-step");
+    }
+
+    /* side-step: pick the side whose end point has more room; the robot drives forward (claws first, the ultrasonic looks ahead) */
+    position_get(&b);
+    int best = 0;
+    double best_run = 0, best_score = -1e9;
+    for (int side = 1; side >= -1; side -= 2) {
+        pose_t q = b;
+        q.theta = b.theta + side * ESCAPE_SIDESTEP_DEG;
+        double run = free_run(&q, 1, ESCAPE_SIDESTEP_MM);
+        double ex = q.x + run * cos(DEG2RAD(q.theta)), ey = q.y + run * sin(DEG2RAD(q.theta));
+        double score = run + openness(ex, ey);
+        if (run >= 60.0 && score > best_score) { best_score = score; best = side; best_run = run; }
+    }
+    if (best == 0) {
+        LOG("move", "ESCAPE: no room for a side-step on either side, give up this goal");
+        return MOVE_BLOCKED;
+    }
+    LOG("move", "ESCAPE: side-step %s %.0f deg, %.0f mm", best > 0 ? "left" : "right", ESCAPE_SIDESTEP_DEG, best_run);
+    move_result_t e = move_turn(best * ESCAPE_SIDESTEP_DEG, TURN_MAX_SPEED);
+    if (e == MOVE_STALLED) {                         /* can't turn that way (claws against something): try the other side */
+        LOG("move", "ESCAPE: turn blocked, try the other side");
+        e = move_turn(-2 * best * ESCAPE_SIDESTEP_DEG, TURN_MAX_SPEED);
+    }
+    if (e == MOVE_ABORT_GAMEOVER || e == MOVE_ABORT_SAFETY) return e;
+    if (e == MOVE_OK) {
+        e = move_straight(best_run, speed);
+        if (e == MOVE_ABORT_GAMEOVER || e == MOVE_ABORT_SAFETY) return e;
+    }
+    return MOVE_BLOCKED;
+}
+
 move_result_t move_straight_escape(double mm, int max_speed)
 {
     if (fabs(mm) < STRAIGHT_TOL_MM) return MOVE_OK;
@@ -208,16 +300,9 @@ move_result_t move_straight_escape(double mm, int max_speed)
         if (moved > BLOCK_PROGRESS_MM) blocked_since = 0;   /* real progress: start counting again */
         if (blocked_since == 0) blocked_since = now;
 
-        if (now - blocked_since >= BLOCK_ESCAPE_MS) {
-            bool fence = body_near_fence(&b, 45.0);
-            LOG("move", "blocked %s for %u s by %s at x=%.0f y=%.0f - backing off %.0f mm the other way",
-                dir > 0 ? "forward" : "backward", BLOCK_ESCAPE_MS / 1000,
-                fence ? "a fence (boundary)" : "an obstacle", b.x, b.y, ESCAPE_BACKOFF_MM);
-            move_result_t e = move_straight(-dir * ESCAPE_BACKOFF_MM, max_speed);
-            if (e == MOVE_ABORT_GAMEOVER || e == MOVE_ABORT_SAFETY) return e;
-            return MOVE_BLOCKED;
-        }
-        sleep_ms(BLOCK_RETRY_PAUSE_MS);                  /* maybe it moves away (opponent); push again */
+        if (now - blocked_since >= BLOCK_ESCAPE_MS) return escape_from_block(dir, max_speed);
+        LOG("move", "blocked, wait %d ms and push again (maybe the opponent moves away)", BLOCK_RETRY_PAUSE_MS);
+        sleep_ms(BLOCK_RETRY_PAUSE_MS);
     }
 }
 
@@ -272,20 +357,42 @@ move_result_t move_turn_to(double abs_deg, int max_speed)
 
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse)
 {
-    pose_t p;
-    position_get(&p);
-    double dx = x - p.x, dy = y - p.y;
-    double dist = hypot(dx, dy);
-    if (dist < STRAIGHT_TOL_MM) return MOVE_OK;
-    double heading = RAD2DEG(atan2(dy, dx));
-    double turn = wrap_deg(heading - p.theta);
-    if (allow_reverse && fabs(turn) > 90.0) {      /* 倒車過去比較近 */
-        turn = wrap_deg(turn + 180.0);
-        dist = -dist;
+    /* 2026-12-20: retries. A blocked straight escapes (back off + side-step) and the robot tries again from where it ended up,
+     * at most ESCAPE_ATTEMPTS times. A blocked turn (claws or tail against something): first back off a little and try again,
+     * then turn the other way round. */
+    int turn_fails = 0;
+    for (int attempt = 0; ; attempt++) {
+        pose_t p;
+        position_get(&p);
+        double dx = x - p.x, dy = y - p.y;
+        double dist = hypot(dx, dy);
+        if (dist < STRAIGHT_TOL_MM) return MOVE_OK;
+        double heading = RAD2DEG(atan2(dy, dx));
+        double turn = wrap_deg(heading - p.theta);
+        if (allow_reverse && fabs(turn) > 90.0) {      /* 倒車過去比較近 */
+            turn = wrap_deg(turn + 180.0);
+            dist = -dist;
+        }
+        if (turn_fails >= 2 && fabs(turn) > TURN_TOL_DEG) turn -= copysign(360.0, turn);   /* the other way round */
+        move_result_t r = move_turn(turn, TURN_MAX_SPEED);
+        if (r == MOVE_STALLED && turn_fails < 2) {
+            turn_fails++;
+            gripper_request_recal("turn blocked");
+            if (turn_fails == 1) {
+                LOG("move", "goto: turn blocked at (%.0f, %.0f), back off a little and try again", p.x, p.y);
+                position_get(&p);
+                if (free_run(&p, -1, 60.0) >= 40.0) move_back_off(80.0, DRIVE_MAX_SPEED / 2);
+                else move_straight(60.0, DRIVE_MAX_SPEED / 2);       /* the tail is against a fence: go forward instead */
+            } else {
+                LOG("move", "goto: turn blocked again, turn the other way round");
+            }
+            continue;
+        }
+        if (r != MOVE_OK) return r;
+        r = move_straight_escape(dist, speed);
+        if (r != MOVE_BLOCKED || attempt >= ESCAPE_ATTEMPTS) return r;
+        LOG("move", "goto (%.0f, %.0f): try again after the escape (%d/%d)", x, y, attempt + 1, ESCAPE_ATTEMPTS);
     }
-    move_result_t r = move_turn(turn, TURN_MAX_SPEED);
-    if (r != MOVE_OK) return r;
-    return move_straight_escape(dist, speed);
 }
 
 /* 等速前進/倒車直到卡住（撞牆）。卡住 = 成功 */

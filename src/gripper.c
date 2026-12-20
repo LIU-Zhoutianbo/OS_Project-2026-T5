@@ -18,16 +18,43 @@
 static pthread_mutex_t grip_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool ready;
 static bool closed;
+static volatile bool need_recal;    /* 2026-12-20: set when something may have knocked the claws / made the gears slip */
+
+void gripper_request_recal(const char *why)
+{
+    if (!GRIP_RECAL || need_recal) return;
+    need_recal = true;
+    LOG("gripper", "claws may be knocked out of place (%s): re-zero at the next open", why);
+}
 
 /* Turn to target; stops early if blocked (something grabbed). Fully open to fully closed is many degrees, so the timeout is based on the distance. grip_lock must be held before calling */
-static int move_to(int target, stop_mode_t end)
+static int move_to_speed(int target, int speed, stop_mode_t end)
 {
     int now = 0;
     hal_motor_get_pos(MOTOR_GRIPPER, &now);
-    unsigned timeout = (unsigned)(abs(target - now) * 1000 / GRIP_SPEED) + 1000;
-    int rc = hal_motor_run_to_abs(MOTOR_GRIPPER, target, GRIP_SPEED, end);
+    unsigned timeout = (unsigned)(abs(target - now) * 1000 / speed) + 1000;
+    int rc = hal_motor_run_to_abs(MOTOR_GRIPPER, target, speed, end);
     if (rc == 0) rc = motor_wait_done(MOTOR_GRIPPER, target, timeout);
     return rc;
+}
+static int move_to(int target, stop_mode_t end) { return move_to_speed(target, GRIP_SPEED, end); }
+
+/* 2026-12-20 (Felix): the claws can be knocked (opponent, wall) or the gears can slip, then the motor angle no longer matches the claws
+ * (and the two claws may no longer be symmetric), so "open" / "close" end at the wrong place. Not done routinely (wear, Felix sets the
+ * claws by hand at the start): only at the next open after gripper_request_recal() was called. Re-zero: the gears slip at the fully-open mechanical stop instead of
+ * blocking, so turning GRIP_RECAL_OVERRUN past the stop (slowly) always leaves the claws exactly AT the stop, whatever the error was.
+ * Then that position is GRIP_STOP_POS again. grip_lock must be held. */
+static void recalibrate_at_stop(void)
+{
+    int before = 0, after = 0;
+    hal_motor_get_pos(MOTOR_GRIPPER, &before);
+    if (before < GRIP_STOP_POS - 50) move_to(GRIP_STOP_POS - 50, STOP_HOLD);   /* normal speed up to just before the stop */
+    move_to_speed(GRIP_STOP_POS + GRIP_RECAL_OVERRUN, GRIP_RECAL_SPEED, STOP_HOLD);   /* then slowly past it */
+    hal_motor_get_pos(MOTOR_GRIPPER, &after);
+    hal_motor_stop(MOTOR_GRIPPER, STOP_COAST);
+    sleep_ms(50);
+    hal_motor_reset_pos(MOTOR_GRIPPER, GRIP_STOP_POS);
+    LOG("gripper", "recalibrated at the open stop: motor %d -> %d, now = %d (stop)", before, after, GRIP_STOP_POS);
 }
 
 int gripper_init(void)
@@ -59,10 +86,12 @@ int gripper_open(void)
     int p0 = 0, p = 0;
     hal_motor_get_pos(MOTOR_GRIPPER, &p0);
     uint64_t t0 = now_ms();
+    if (GRIP_RECAL && need_recal) { recalibrate_at_stop(); need_recal = false; }
     int rc = move_to(GRIP_OPEN_POS, STOP_HOLD);
     hal_motor_get_pos(MOTOR_GRIPPER, &p);
     for (int i = 0; i < 2 && abs(p - GRIP_OPEN_POS) > 30; i++) {
         LOG("gripper", "open: stopped at %d (target %d), push again", p, GRIP_OPEN_POS);
+        need_recal = GRIP_RECAL;   /* the claws were held back by something: re-zero at the next open */
         rc = move_to(GRIP_OPEN_POS, STOP_HOLD);
         hal_motor_get_pos(MOTOR_GRIPPER, &p);
     }
