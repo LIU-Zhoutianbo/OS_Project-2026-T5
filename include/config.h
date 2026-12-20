@@ -109,7 +109,7 @@
 /* 2026-12-12: correct y at the start (the rear against the side wall only fixes x; where the y = 0 back line is must be measured separately).
  *   1 = drive forward to where turning in place will not sweep the wall → turn the front toward our back line (−90°) → measure the distance to the back wall with the ultrasonic sensor, correct y. Takes about 4 s more.
  *   If the ultrasonic reading differs from the hand-placed y by more than US_GATE_MM (15 cm) it is rejected and the original y is kept. */
-#define START_Y_US_CORRECT   1
+#define START_Y_US_CORRECT   0       /* 2026-12-20: 1 → 0. Measures the back wall ~39 cm away, but the ultrasonic now only trusts 17 cm, so it was always rejected and only cost ~4 s */
 
 /* ---------- Scoring targets (Robot 1 view) ---------- */
 #define CENTER_TARGET_X_MM   (FIELD_WIDTH_MM / 2.0)   /* centre target: 30 cm diameter, centre on the middle line */
@@ -155,6 +155,14 @@
 #define STRIKE_OBJ_X_MM      55.0    /* 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
                                       * moves it out to the closest the claws allow (≈ 105 mm, see strike_at_wall log) */
 #define STRIKE_OBJ_Y_MM      875.0   /* 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
+#define INGAME_RECAL         1       /* 2026-12-20: 1 = at observation points near a wall, measure it with the ultrasonic (confirmed by backing off) and correct x / y */
+#define RECAL_MIN_MM         60.0    /* only walls whose expected distance from the sensor is in this range (17 cm range, minus the back-off) */
+#define RECAL_MAX_MM         140.0
+#define RECAL_BACK_MM        30.0    /* back off this much between the two readings: a wall reading grows by this much, a floor echo does not */
+#define RECAL_TOL_MM         12.0
+#define RECAL_GATE_MM        150.0   /* a correction larger than this is not trusted */
+#define RECAL_BEFORE_DROP    1       /* 2026-12-20: field 1 wall strike: reverse into the west wall (rear touch sensor) before the drop: exact x and heading */
+#define RECAL_ALIGN_X_MM     260.0   /* where to turn before reversing into the west wall (axle x; turning in place needs > 239) */
 #define STRIKE_BACK_MM       90.0    /* 2026-12-20: 70 → 80 → 90 (Felix), Felix: claw tips touched the object when turning. 2026-12-19: after dropping, reverse this much before turning right to 90° (claws clear of the object) */
 #define STRIKE_PREDROP_MM    150.0   /* 2026-12-19: line up on the drop heading this far before the drop spot, then drive straight in (turning closer to the wall would hit it) */
 #define STRIKE_WALL_CLEAR_MM 20.0    /* 2026-12-19: open claw tip must stay this far from the wall at the drop spot; limits how close the object can go (≈ 10 cm centre) */

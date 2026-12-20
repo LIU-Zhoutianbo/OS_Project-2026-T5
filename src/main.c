@@ -174,6 +174,12 @@ static move_result_t strike_at_wall(void)
     LOG("main", "wall strike: drop heading %.1f deg, object target (%.0f, %.0f) (wanted x %.0f, min %.0f), drop axle (%.0f, %.0f)",
         RAD2DEG(h), ox, oy, STRIKE_OBJ_X_MM, ox_min, dx, dy);
 
+    /* 2026-12-20 (Felix): the object goes 8 cm from the wall, so correct x and the heading exactly first: reverse into the west wall
+     * (rear touch sensor), then drive to the line-up point */
+    if (RECAL_BEFORE_DROP) {
+        if ((r = goto_drop(RECAL_ALIGN_X_MM, ay)) != MOVE_OK) return r;
+        if (position_align_wall(WALL_WEST) != 0) LOG("main", "wall strike: wall align failed, go on with the current position");
+    }
     if ((r = goto_drop(ax, ay)) != MOVE_OK) return r;
     if ((r = move_turn_to(RAD2DEG(h), TURN_MAX_SPEED)) != MOVE_OK) return r;
     position_get(&p);
@@ -667,6 +673,41 @@ static void ff_next_obs_point(double *x, double *y)
     ff_obs_idx++;
 }
 
+/* 2026-12-20 (Felix): correct the position during the game, so the errors do not pile up.
+ * At an observation point where a wall is within the ultrasonic's 17 cm range along an axis (wall lanes, points near the back line),
+ * face that wall and measure it. The floor echo can give a believable but wrong reading, so every measurement is confirmed the same way
+ * as an object: back off RECAL_BACK_MM, measure again; only if the reading grew by that much is it the wall. Corrects x (side walls) or y (back wall). */
+static void ff_recalibrate(void)
+{
+    if (!INGAME_RECAL) return;
+    static const double dirs[3] = { 180.0, 0.0, -90.0 };   /* west wall, east wall, back wall; 90° = the midline, no wall there */
+    for (int i = 0; i < 3 && system_running() && !game_is_over(); i++) {
+        pose_t p;
+        position_get(&p);
+        const double d = dirs[i];
+        const double expect = d == 180.0 ? p.x - US_OFFSET_MM : d == 0.0 ? FIELD_WIDTH_MM - p.x - US_OFFSET_MM : p.y - US_OFFSET_MM;
+        if (expect < RECAL_MIN_MM || expect > RECAL_MAX_MM) continue;
+        if (move_turn_to(d, TURN_MAX_SPEED) != MOVE_OK) return;
+        int d1 = gripper_us_median();
+        if (move_straight(-RECAL_BACK_MM, DRIVE_EMPTY_SPEED) != MOVE_OK) return;
+        int d2 = gripper_us_median();
+        if (d1 < 0 || d2 < 0 || fabs((d2 - d1) - RECAL_BACK_MM) > RECAL_TOL_MM) {
+            LOG("recal", "facing %.0f deg: %d -> %d mm after backing %.0f mm: not the wall (floor echo?), no correction", d, d1, d2, RECAL_BACK_MM);
+            continue;
+        }
+        position_get(&p);
+        const char axis = d == -90.0 ? 'y' : 'x';
+        const double value = d == 180.0 ? d2 + US_OFFSET_MM : d == 0.0 ? FIELD_WIDTH_MM - d2 - US_OFFSET_MM : d2 + US_OFFSET_MM;
+        const double old = axis == 'x' ? p.x : p.y;
+        if (fabs(value - old) > RECAL_GATE_MM) {
+            LOG("recal", "facing %.0f deg: %c would jump %.0f -> %.0f mm, too big, ignored", d, axis, old, value);
+            continue;
+        }
+        position_correct_axis(axis, value, 1.0);
+        LOG("recal", "facing %.0f deg: wall at %d mm -> %c corrected %.0f -> %.0f mm (%+.0f)", d, d2, axis, old, value, value - old);
+    }
+}
+
 /* 找一個物體：0 = 找到（*out）；-1 = 時間到 / 結束。比賽和測試指令都呼叫這個 */
 static int find_object(search_target_t *out)
 {
@@ -677,6 +718,7 @@ static int find_object(search_target_t *out)
         int r = ff_scan_here(out);
         if (r < 0) return -1;
         if (r > 0) return 0;
+        ff_recalibrate();                   /* 2026-12-20: nothing here, use the stop to correct the position against a nearby wall */
         double gx, gy;
         ff_next_obs_point(&gx, &gy);
         LOG("find", "go to observation point (%.0f, %.0f)", gx, gy);
@@ -916,6 +958,10 @@ int main(int argc, char **argv)
     struct sigaction sa = { .sa_handler = on_signal };
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    /* 2026-12-20: the robot must stay fully autonomous during the game. If the WiFi / ssh connection drops, the program would get
+     * SIGHUP (and SIGPIPE/EIO when printing) and die with the motors still running. Ignore both: the game goes on without the laptop */
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
 
     LOG("main", "backend: %s, command: %s", hal_backend_name(), cmd);
     LOG("main", "field side: %s = field %d (midline on the robot's %s at the start)", field_side_str(),
