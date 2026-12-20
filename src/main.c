@@ -68,6 +68,12 @@ static move_result_t place_object(bool go_to_spot, double *hd_out, double *ox_ou
          * 2026-12-19 (Felix): field 2 has its own drop spot further from the wall, to shoot diagonally at robot 1's start area */
         const double px_r1 = g_field_side == SIDE_RIGHT ? PLACE2_AXLE_X_MM : PLACE_AXLE_X_MM;
         const double py    = g_field_side == SIDE_RIGHT ? PLACE2_AXLE_Y_MM : PLACE_AXLE_Y_MM;
+        /* 2026-12-20 (Felix): field 2 too: correct x and the heading against our side wall before the drop, so the diagonal shot is aimed right */
+        if (RECAL_BEFORE_DROP) {
+            r = search_goto(FX(RECAL_ALIGN_X_MM), py, false);
+            if (r == MOVE_OK && position_align_wall(g_field_side == SIDE_LEFT ? WALL_WEST : WALL_EAST) != 0)
+                LOG("main", "place: wall align failed, go on with the current position");
+        }
         r = search_goto(FX(px_r1), py, false);   /* 2026-12-19 (Felix): drive forward with the object, no reversing */   /* goes around other objects already seen */
         if (r == MOVE_STALLED) {
             /* common case: the object was grabbed next to a wall and the claws hit the wall when turning in place. Reverse away from the wall first and try again */
