@@ -100,6 +100,8 @@
  * x and the angle are Robot 1 view; wrap them with FX() / FTH() when used; with SIDE_RIGHT they become (1080, START_Y_MM), facing 180°, automatically */
 #define START_X_MM           120.0
 #define START_Y_MM           550.0   /* 2026-12-21: 500 -> 550, measured by Felix on the competition field: axle at the start position -> back wall = 55 cm */
+#define START2_Y_MM          560.0   /* 2026-12-21, measured by Felix: field 2 start: axle -> midline 43 cm (field 1: 44 cm), so 99 - 43 = 56 cm from the back wall */
+#define START_Y_HERE         (g_field_side == SIDE_LEFT ? START_Y_MM : START2_Y_MM)
 #define START_THETA_DEG      0.0
 /* 2026-12-12: at the start, reverse into the side wall to correct x and heading or not (used by run / center / place).
  *   0 = don't hit it: trust the start position placed by hand. When placing the robot, the rear must sit "fully" flat against the side wall (then x and heading are right), with the axle START_Y_MM from our back line (then y is right).
@@ -153,7 +155,9 @@
 #define STRIKE_WALL_FIELD2   1       /* 2026-12-21 (Felix): 0 -> 1, field 2 uses the same smooth route as field 1 (strike_at_wall), only turned: it strikes diagonally at robot 1's
                                       * start area, because the club is on the left and it cannot strike parallel along its own wall. -w 0 = old drop + aim method (PLACE2_AXLE) */
 #define STRIKE2_OBJ_Y_MM     (MIDLINE_Y_MM - 100.0)   /* 2026-12-21 (Felix): field 2 strikes 3 cm further forward than field 1: object centre 10 cm from the midline */
-#define STRIKE2_LANE_OUT_MM  15.0    /* 2026-12-21 (Felix): field 2: object 1 cm further from the left wheel than in field 1 (STRIKE_LANE_OUT_MM). Flies off at an angle? -> back to 5 */
+#define STRIKE2_RIGHT_DEG    20.0    /* 2026-12-21 (Felix): 10 -> 20. Field 2: the cube went far enough but drifted out of the opponent start area on the side of the field
+                                        middle: the whole strike is turned this much further to the right (toward the side wall). 20 leaves only 23 mm between robot and side wall: not further */
+#define STRIKE2_LANE_OUT_MM  15.0    /* 2026-12-21: 30 -> 15 (Felix compared: better; further out the club only catches the corner of the cube). 2026-12-21: 25 -> 30 (Felix: further from the wheel, it slides too short). 2026-12-21: 15 -> 25 (Felix): 1 cm further from the left wheel, both fields. 2026-12-21 (Felix): field 2: object 1 cm further from the left wheel than in field 1 (STRIKE_LANE_OUT_MM). Flies off at an angle? -> back to 5 */
 #define STRIKE2_OBJ_X_MM     (FIELD_WIDTH_MM - 350.0)   /* field 2 coordinates: object centre x when it is struck (y = STRIKE2_OBJ_Y_MM). Strike axle is then ~22 cm from our wall */
 #define STRIKE_OBJ_X_MM      130.0   /* 2026-12-21 (Felix): object centre 13 cm from the long side when it is struck (after the push). Before: 55. 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
                                       * moves it out to the closest the claws allow (≈ 105 mm, see strike_at_wall log) */
@@ -191,7 +195,7 @@
 /* Strike point (robot frame, measure "the front edge of the club head when the club is vertical"). No change needed when switching sides: the club is always on the robot's left */
 #define SWING_X_MM           -68.0   /* 2026-12-19 measured by Felix: club head front edge 6.8 cm BEHIND the wheel centre (was a guess of 30; strike missed, object 13.5 cm in front of the head). Original note: how many mm the front edge of the club head is in front of the axle (negative if behind the axle) */
 #define SWING_Y_MM           120.0   /* 2026-12-19 measured by Felix: 12 cm (was a guess of 140). Original note: how many mm the centre of the club head is to the "left" of the robot's centre line */
-#define STRIKE_LANE_OUT_MM   15.0    /* 2026-12-21: 5 -> 15 (Felix): the cube touched the left wheel when struck. Flies off at an angle? -> back to 5. 2026-12-19 (2nd): 15 → 5, Felix: object 1 cm closer to the body, it flew off at an angle. 2026-12-19: the object passes this much further left than the club head centre (it rubbed the left wheel at 0). Larger = safer from the wheel, but hits more off-centre */
+#define STRIKE_LANE_OUT_MM   25.0    /* 2026-12-21: 15 -> 25 (Felix): 1 cm further from the left wheel, both fields. 2026-12-21: 5 -> 15 (Felix): the cube touched the left wheel when struck. Flies off at an angle? -> back to 5. 2026-12-19 (2nd): 15 → 5, Felix: object 1 cm closer to the body, it flew off at an angle. 2026-12-19: the object passes this much further left than the club head centre (it rubbed the left wheel at 0). Larger = safer from the wheel, but hits more off-centre */
 #define STRIKE_GAP_MM        0.0     /* distance from the object's back edge to the club head's front edge. If the club is stopped by the block and can't reach the object → make it negative (e.g. -5) */
 #define LAUNCH_BACKOFF_MM    100.0   /* how far to reverse after putting the object down before turning: the object must be further from the axle than the claw turning radius 22 cm + object radius + margin */
 #define STRIKE_STILL_MS      200     /* 2026-12-21: wheels AND heading unchanged for this long = the robot stands still */
@@ -307,6 +311,12 @@
 #define HOLD_WALL_PUSH       100     /* count/s, pushing the rear flat (empty: 150) */
 #define TURN_KP              6.0
 #define TURN_TOL_DEG         1.0
+/* 2026-12-21: before a strike the robot pointed up to 2.6 deg wrong (it runs on after the turn). Over a slide of 50 - 60 cm that is 2 - 3 cm to the side, so two
+ * cubes could still meet. Now it waits until it stands, looks at the heading again and turns the rest slowly */
+#define TURN_FINE_SPEED      45      /* count/s */
+#define TURN_FINE_TOL_DEG    1.3     /* 0.8 made it swing to and fro (-1.2, +0.8, -1.2 deg), each time the club nudged the cube */
+#define TURN_FINE_WAIT_MS    120     /* standing still before the heading is read */
+#define TURN_FINE_TRIES      3
 #define STALL_TIMEOUT_MS     400     /* no progress for this long → considered stuck */
 
 /* Heading fusion: dθ = w * dθ_gyro + (1-w) * dθ_encoder (falls back to encoders only when there is no gyro) */
@@ -395,7 +405,7 @@
  * SHOTn_SIDE_MM (n = field) = strike lane this much further from our side wall. A cube is 50 mm wide, the start area 300 mm: three lanes side by side */
 #define SHOT1_SIDE_MM        { 0.0, 70.0, 130.0 }
 #define SHOT2_SIDE_MM        { 0.0, 60.0, 115.0 }
-#define LAUNCH_POWER2_PCT    78      /* 2026-12-21: 75 -> 78, stopped at the near corner of the opponent start area. 2026-12-21: field 2 strike power, 80 slid a bit too far there (Felix); field 1 keeps LAUNCH_POWER_PCT */
+#define LAUNCH_POWER2_PCT    92      /* 2026-12-21: 85 -> 92 (Felix: the cube must slide about 4 cm further than on field 1). 2026-12-21: 78 -> 85 (Felix: a bit more on field 2, the way is longer there: diagonal). 2026-12-21: 75 -> 78, stopped at the near corner of the opponent start area. 2026-12-21: field 2 strike power, 80 slid a bit too far there (Felix); field 1 keeps LAUNCH_POWER_PCT */
 #define LAUNCH_DIRECT        1       /* 2026-12-19: 1 = swing with raw motor power (LAUNCH_POWER_PCT % duty, no speed regulation): stronger hit. 0 = old regulated run to LAUNCH_ANGLE_DEG */
 #define LAUNCH_WINDUP_DEG    90      /* 2026-12-20: 60 → 90 (Felix: object still slides too short). 2026-12-19: before a direct swing, pull the club this many degrees further back (slowly) for a longer run-up. Watch that it does not hit the body; 0 = off */
 #define LAUNCH_DIRECT_BRAKE_DEG 50   /* 2026-12-21: 140 -> 50 (Felix: swinging to 60 deg in front is enough); it runs on ~10 deg after the brake. 2026-12-19: with LAUNCH_DIRECT, brake when the club passes this angle (it overshoots; check the log "stopped at" stays well clear of the body/floor) */
@@ -413,7 +423,7 @@
 #define ESCAPE_SIDESTEP_MM     200.0   /* ... and drive this far, so the next try passes beside the obstacle */
 #define ESCAPE_ATTEMPTS        2       /* escapes per goal before giving it up (the caller picks another goal) */
 #define RETURN_RESERVE_MS      30000   /* no new object when less than this is left: drive back to the start area */
-#define HOME2_Y_ADD_MM         40.0    /* 2026-12-21 (Felix): field 2 ended 4 cm too far from the midline. The last bit, reversing tilted into the side wall and pushing flat, moves the robot
+#define HOME2_Y_ADD_MM         30.0    /* 2026-12-21: 40 -> 30, because START2_Y_MM is 10 more now: the robot goes to the same place (y 590) as before. 2026-12-21 (Felix): field 2 ended 4 cm too far from the midline. The last bit, reversing tilted into the side wall and pushing flat, moves the robot
                                         * away from the midline there (log: 25 mm, plus wheel slip), so it starts that this much closer to the midline. Field 1: moves the other way, only ~1 cm */
 #define HOME_X_MM              240.0   /* 2026-12-21: 170 -> 240 (Felix: more room for the claws and the club). The robot turns here to the start heading: claws reach 219 mm, club 183 mm; then it reverses to the side wall */
 

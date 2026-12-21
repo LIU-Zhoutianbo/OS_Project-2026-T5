@@ -249,7 +249,7 @@ int hal_init(void)
     mot[MOTOR_LAUNCHER].pos = 30;
     mot[MOTOR_LAUNCHER].lo = 0;
     mot[MOTOR_LAUNCHER].hi = LAUNCH_ANGLE_DEG + 60.0;
-    tx = FX(START_X_MM); ty = START_Y_MM; tth = DEG2RAD(FTH(START_THETA_DEG));
+    tx = FX(START_X_MM); ty = START_Y_HERE; tth = DEG2RAD(FTH(START_THETA_DEG));
     for (int i = 0; i < SIM_N_OBJ; i++) obj[i].x = FX(obj[i].x);
     const char *tf = getenv("SIM_TRACE");
     if (tf && (trace = fopen(tf, "w")) != NULL) {

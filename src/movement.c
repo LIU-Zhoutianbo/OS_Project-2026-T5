@@ -455,6 +455,39 @@ move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_fr
     return finish(MOVE_OK);
 }
 
+move_result_t move_turn_fine(double abs_deg)
+{
+    pose_t p;
+    double err = 0;
+    for (int i = 0; ; i++) {
+        drive_stop(STOP_BRAKE);
+        sleep_ms(TURN_FINE_WAIT_MS);
+        position_get(&p);
+        err = wrap_deg(abs_deg - p.theta);
+        if (fabs(err) <= TURN_FINE_TOL_DEG || i >= TURN_FINE_TRIES) break;
+        LOG("move", "fine turn: %+.1f deg to go", err);
+        /* the gyro is about 0.1 s late, stopping by it overshot to the other side (+2.7, -2.4, +1.7 deg): turn by wheel counts instead */
+        sensor_snapshot_t c;
+        state_get_sensors(&c);
+        const int l0 = c.tacho_l, r0 = c.tacho_r;
+        const double counts = DEG2RAD(fabs(err)) * AXLE_TRACK_MM / 2.0 / MM_PER_COUNT;    /* per wheel, about 2 per degree */
+        const int w = err > 0 ? TURN_FINE_SPEED : -TURN_FINE_SPEED;    /* > 0 = to the left */
+        const uint64_t t0 = now_ms();
+        struct timespec next;
+        periodic_init(&next);
+        while (now_ms() - t0 < 800) {
+            state_get_sensors(&c);
+            if ((abs(c.tacho_l - l0) + abs(c.tacho_r - r0)) / 2.0 >= counts - 0.5) break;
+            move_result_t a = check_abort();
+            if (a != MOVE_OK) return finish(a);
+            if (drive_set(-w, w) != 0) { a = check_abort(); return finish(a != MOVE_OK ? a : MOVE_ERROR); }
+            periodic_wait(&next, CONTROL_PERIOD_MS);
+        }
+    }
+    LOG("move", "fine turn: heading error now %+.1f deg", err);
+    return finish(MOVE_OK);
+}
+
 move_result_t move_turn_to(double abs_deg, int max_speed)
 {
     pose_t p;

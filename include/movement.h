@@ -42,6 +42,7 @@ typedef double (*straight_watch_fn)(double done_mm, const sensor_snapshot_t *s, 
 move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn watch, void *ctx);   /* watch may change the total distance while driving */
 move_result_t move_straight_escape(double mm, int max_speed);   /* like move_straight, but keeps pushing; blocked > BLOCK_ESCAPE_MS → back off the other way, returns MOVE_BLOCKED */
 move_result_t move_turn(double deg, int max_speed);             /* positive = counter-clockwise (turn left) */
+move_result_t move_turn_fine(double abs_deg);                   /* after move_turn_to: stand still, check the heading, turn the last degrees slowly */
 move_result_t move_turn_to(double abs_deg, int max_speed);      /* turn to an absolute angle on the field */
 typedef struct { double len_mm, turn_deg; } curve_seg_t;          /* one piece of a curve: length and heading change (left positive) */
 move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_from_mm, int slow);   /* forward through all pieces without stopping */

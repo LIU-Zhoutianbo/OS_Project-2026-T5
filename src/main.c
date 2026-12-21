@@ -141,6 +141,10 @@ static int g_shot_nr;            /* strikes already done in this game: the next 
 static bool g_in_game;           /* strategy_run is running: touch the walls only after strike RECAL_AFTER_SHOT */
 static int shot_slot(void) { return g_shot_nr < 2 ? g_shot_nr : 2; }
 
+static double g_lane_out = -999; /* test: option -o 35 = object this many mm further out than the club centre, instead of config.h */
+static double g_right_deg = -1;  /* test: option -a 8 = field 2 strike turned this much to the right instead of STRIKE2_RIGHT_DEG */
+static int g_power;              /* test: ./robot strike 1 85 = this power instead of config.h; 0 = config.h */
+
 static void settle_and_fire(void)
 {
     uint64_t t0 = now_ms();
@@ -149,7 +153,7 @@ static void settle_and_fire(void)
     position_get(&p);
     LOG("main", "strike: robot still after %llu ms, pose (%.0f, %.0f) %.1f deg -> swing",
         (unsigned long long)(now_ms() - t0), p.x, p.y, p.theta);
-    launcher_shoot(g_field_side == SIDE_LEFT ? LAUNCH_POWER_PCT : LAUNCH_POWER2_PCT);
+    launcher_shoot(g_power > 0 ? g_power : g_field_side == SIDE_LEFT ? LAUNCH_POWER_PCT : LAUNCH_POWER2_PCT);
 }
 
 /* 2026-12-19 (Felix): put the object by the left wall, just before the midline (STRIKE_OBJ_X/Y_MM), and strike it parallel to the wall
@@ -200,9 +204,9 @@ static move_result_t strike_at_wall(void)
     static const double lane_side[2][3] = { SHOT1_SIDE_MM, SHOT2_SIDE_MM };
     const double shift = lane_side[f1 ? 0 : 1][shot_slot()];                       /* whole route this much further from our side wall */
     const double strike_x = f1 ? STRIKE_OBJ_X_MM + shift : STRIKE2_OBJ_X_MM - shift;
-    const double b = f1 ? DEG2RAD(90.0) : atan2(AIM_Y_MM - obj_y, FX(AIM_X_MM) - STRIKE2_OBJ_X_MM) - DEG2RAD(LAUNCH_HEADING_OFFSET_DEG);
+    const double b = f1 ? DEG2RAD(90.0) : atan2(AIM_Y_MM - obj_y, FX(AIM_X_MM) - STRIKE2_OBJ_X_MM) - DEG2RAD(LAUNCH_HEADING_OFFSET_DEG + (g_right_deg >= 0 ? g_right_deg : STRIKE2_RIGHT_DEG));
     const double fx = cos(b), fy = sin(b), rx = sin(b), ry = -cos(b);  /* e_f, e_r */
-    const double lane = SWING_Y_MM + (f1 ? STRIKE_LANE_OUT_MM : STRIKE2_LANE_OUT_MM);                /* object to the left when the club hits it */
+    const double lane = SWING_Y_MM + (g_lane_out > -100 ? g_lane_out : f1 ? STRIKE_LANE_OUT_MM : STRIKE2_LANE_OUT_MM);                /* object to the left when the club hits it */
     const double side = STRIKE_PUSH_TURN ? STRIKE_PASS_MM : lane;       /* object to the left while driving past it */
     const double ahead = SWING_X_MM + OBJ_RADIUS_MM + STRIKE_GAP_MM - strike_trim();   /* object centre ahead of the axle at the strike spot (negative = behind) */
     const double L = GRAB_REACH_MM + STRIKE_BACK_MM;
@@ -221,6 +225,7 @@ static move_result_t strike_at_wall(void)
     const double ox = f1 ? fmax(want_x, ox_min + shift) : want_x, oy = obj_y - push_r * ry - push_f * fy;
     const double dx = ox - GRAB_REACH_MM * ux, dy = oy - GRAB_REACH_MM * uy;   /* drop axle */
     const double ay = dy - STRIKE_PREDROP_MM * uy;   /* line up on the drop heading here (far enough from the wall to turn) */
+    if (g_lane_out > -100 || g_right_deg >= 0) LOG("main", "TEST options: -o %.0f, -a %.0f (negative = not used)", g_lane_out, g_right_deg);
     LOG("main", "strike: direction %.1f deg, drop heading %.1f deg, drop object at (%.0f, %.0f), drop axle (%.0f, %.0f)",
         RAD2DEG(b), RAD2DEG(h), ox, oy, dx, dy);
 
@@ -290,6 +295,7 @@ static move_result_t strike_at_wall(void)
         if ((r = move_curve(seg, 2, STRIKE_SPEED, s0 + seg[1].len_mm - STRIKE_PRE_CONTACT_MM, STRIKE_PUSH_SPEED)) != MOVE_OK) return r;
         print_pose("contact");
         if ((r = move_turn_to(RAD2DEG(b), STRIKE_PUSH_SPEED)) != MOVE_OK) return r;
+        if ((r = move_turn_fine(RAD2DEG(b))) != MOVE_OK) return r;
         position_get(&p);
         const double nox = p.x - lane * rx + ahead * fx, noy = p.y - lane * ry + ahead * fy;
         LOG("main", "object should now be at (%.0f, %.0f) = %.0f mm from the %s wall, %.0f mm from the midline", nox, noy,
@@ -975,7 +981,7 @@ static void place_test(bool center)
 static int return_home(void)
 {
     LOG("main", "going home, %d s left", game_time_left_ms() / 1000);
-    const double hx = FX(HOME_X_MM), hy = START_Y_MM + (g_field_side == SIDE_LEFT ? 0.0 : HOME2_Y_ADD_MM);
+    const double hx = FX(HOME_X_MM), hy = START_Y_HERE + (g_field_side == SIDE_LEFT ? 0.0 : HOME2_Y_ADD_MM);
     for (int attempt = 0; attempt < 3 && ff_wait_safety(); attempt++) {
         move_result_t r = search_goto(hx, hy, false);
         if (r == MOVE_OK) {
@@ -1191,6 +1197,8 @@ static void usage(const char *prog)
 {
     printf("usage: %s [-s 1|2] [-w 0|1] [-t sec] [-d sec] [-n] [-y] <command> [arg] [arg2]\n"
            "  -s 1|2   field 1 = midline on the robot's left at the start (= L), field 2 = midline on the robot's right (= R)\n"
+           "  -a 8     TEST ONLY, field 2: strike turned this many degrees to the right (0..20, default: config.h)\n"
+           "  -o 30    TEST ONLY: when struck the object is this many mm further from the wheel than the club centre (default: config.h)\n"
            "  -p 24    TEST ONLY: visit only the object spots P2 and P4 (default all five), then go home\n"
            "           (L|R also accepted; default: config.h)\n"
            "  -t sec   game duration (default %d)\n"
@@ -1213,6 +1221,7 @@ static void usage(const char *prog)
            "  grip             open, grab, release (claws must start fully closed)\n"
            "  launch [n] [pct] calibrate the golf club, swing n times (default 1) at pct %% power (default LAUNCH_POWER_PCT)\n"
            "  strike [1]       grab the object in front (like front), then place + side-step + fire; 1 = first drive to the drop spot by the side wall like in the game\n"
+           "                   strike 1|2|3 [pct]: like the 1st / 2nd / 3rd cube of a game (its own lane), pct = power for this test only\n"
            "  search           find one object with the ultrasonic sensor and grab it\n"
            "  place            like run, but no strike: find, grab, put it down at (PLACE_AXLE_X, PLACE_AXLE_Y), back off 15 cm\n"
            "  center           find, grab, put it in the center target, back off 15 cm (Test #3)\n"
@@ -1231,7 +1240,7 @@ int main(int argc, char **argv)
     bool midline = true, wait_enter = true;
     int start_delay = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "s:t:d:w:p:nyh")) != -1) {
+    while ((opt = getopt(argc, argv, "s:t:d:w:p:o:a:nyh")) != -1) {
         switch (opt) {
         case 's':
             /* 2026-12-19 (Felix's names): field 1 = midline on the robot's LEFT at the start = SIDE_LEFT;
@@ -1242,6 +1251,8 @@ int main(int argc, char **argv)
             break;
         case 't': duration = atoi(optarg); break;
         case 'p': g_spots = optarg; break;
+        case 'a': g_right_deg = clampd(atof(optarg), 0.0, 20.0); break;
+        case 'o': g_lane_out = clampd(atof(optarg), -10.0, 45.0); break;
         case 'w': g_wall_strike = atoi(optarg) != 0; break;
         case 'n': midline = false; break;
         case 'y': wait_enter = false; break;
@@ -1272,7 +1283,7 @@ int main(int argc, char **argv)
 
     /* start while the robot is still: the gyro calibration is in sensors_start */
     if (sensors_start() != 0) { hal_shutdown(); return 1; }
-    position_start(FX(START_X_MM), START_Y_MM, FTH(START_THETA_DEG));
+    position_start(FX(START_X_MM), START_Y_HERE, FTH(START_THETA_DEG));
 
     bool need_grip   = !strcmp(cmd, "run") || !strcmp(cmd, "grip") || !strcmp(cmd, "search") ||
                        !strcmp(cmd, "strike") || !strcmp(cmd, "place") || !strcmp(cmd, "center") ||
@@ -1384,6 +1395,9 @@ int main(int argc, char **argv)
             sleep_ms(2000);                                   /* 2 s: time to see where the object stops and measure the distance */
         }
     } else if (!strcmp(cmd, "strike")) {
+        /* 2026-12-21 (Felix: test the strike alone): strike 1 / 2 / 3 = like the 1st / 2nd / 3rd cube of a game (its own lane), second number = power */
+        if (arg >= 1 && arg <= 3) g_shot_nr = (int)arg - 1;
+        g_power = clampi((int)arg2, 0, 100);
         /* 2026-12-19: grab with front_grab (ultrasonic, stops at the object) instead of a blind 300 mm drive + grab, which knocked the object over */
         if (front_grab() != 0) {
             LOG("main", "strike: no object grabbed -> stop");
