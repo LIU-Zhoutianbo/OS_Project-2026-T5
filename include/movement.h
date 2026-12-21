@@ -42,6 +42,8 @@ move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn wa
 move_result_t move_straight_escape(double mm, int max_speed);   /* like move_straight, but keeps pushing; blocked > BLOCK_ESCAPE_MS → back off the other way, returns MOVE_BLOCKED */
 move_result_t move_turn(double deg, int max_speed);             /* positive = counter-clockwise (turn left) */
 move_result_t move_turn_to(double abs_deg, int max_speed);      /* turn to an absolute angle on the field */
+typedef struct { double len_mm, turn_deg; } curve_seg_t;          /* one piece of a curve: length and heading change (left positive) */
+move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_from_mm, int slow);   /* forward through all pieces without stopping */
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse);
 move_result_t move_back_off(double mm, int speed);   /* reverse mm, but never into a fence behind (shorter if there is no room) */
 move_result_t move_until_stall(int speed, unsigned timeout_ms, double max_mm);  /* for hitting a wall: stuck = MOVE_OK */

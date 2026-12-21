@@ -69,7 +69,7 @@ static move_result_t place_object(bool go_to_spot, double *hd_out, double *ox_ou
         const double px_r1 = g_field_side == SIDE_RIGHT ? PLACE2_AXLE_X_MM : PLACE_AXLE_X_MM;
         const double py    = g_field_side == SIDE_RIGHT ? PLACE2_AXLE_Y_MM : PLACE_AXLE_Y_MM;
         /* 2026-12-20 (Felix): field 2 too: correct x and the heading against our side wall before the drop, so the diagonal shot is aimed right */
-        if (RECAL_BEFORE_DROP) {
+        if (RECAL_BEFORE_DROP && position_since_wall() >= RECAL_SKIP_MM) {
             r = search_goto(FX(RECAL_ALIGN_X_MM), py, false);
             if (r == MOVE_OK && position_align_wall(g_field_side == SIDE_LEFT ? WALL_WEST : WALL_EAST) != 0)
                 LOG("main", "place: wall align failed, go on with the current position");
@@ -114,22 +114,33 @@ static double strike_trim(void)
     return e ? atof(e) : STRIKE_TRIM_MM;
 }
 
-/* 2026-12-19 (Felix): the robot was still rolling when the club swung (end pose 5 mm further). Hold the wheels, wait until
- * the encoders have not changed for 150 ms, then STRIKE_SETTLE_MS more, then swing */
-static void settle_and_fire(void)
+/* 2026-12-19 (Felix): the robot was still rolling when the club swung (end pose 5 mm further). Hold the wheels and wait until nothing moves.
+ * 2026-12-21 (Felix): it still swung too early. The log showed the heading still changing by 2 deg after the encoders had stopped (the body
+ * turns although the wheels stand still), so now the heading must be steady too. Still = no change for STRIKE_STILL_MS, then extra_ms more. */
+static void wait_still(unsigned extra_ms)
 {
     drive_stop(STOP_HOLD);
     sensor_snapshot_t s;
     state_get_sensors(&s);
     int l = s.tacho_l, rr = s.tacho_r;
-    uint64_t t0 = now_ms(), still = now_ms();
-    while (now_ms() - t0 < 1500) {
+    double h = position_heading_cont();
+    uint64_t t0 = now_ms(), still = t0;
+    bool ok = false;
+    while (now_ms() - t0 < STRIKE_STILL_MAX_MS && system_running() && !game_is_over()) {
         sleep_ms(10);
         state_get_sensors(&s);
-        if (s.tacho_l != l || s.tacho_r != rr) { l = s.tacho_l; rr = s.tacho_r; still = now_ms(); }
-        else if (now_ms() - still >= 150) break;
+        double hn = position_heading_cont();
+        if (abs(s.tacho_l - l) > 2 || abs(s.tacho_r - rr) > 2 || fabs(hn - h) > 0.3) { l = s.tacho_l; rr = s.tacho_r; h = hn; still = now_ms(); }
+        else if (now_ms() - still >= STRIKE_STILL_MS) { ok = true; break; }
     }
-    sleep_ms(STRIKE_SETTLE_MS);
+    if (!ok) LOG("main", "robot not completely still after %d ms, go on", STRIKE_STILL_MAX_MS);
+    sleep_ms(extra_ms);
+}
+
+static void settle_and_fire(void)
+{
+    uint64_t t0 = now_ms();
+    wait_still(STRIKE_SETTLE_MS);
     pose_t p;
     position_get(&p);
     LOG("main", "strike: robot still after %llu ms, pose (%.0f, %.0f) %.1f deg -> swing",
@@ -176,26 +187,55 @@ static move_result_t strike_at_wall(void)
 {
     move_result_t r;
     pose_t p;
-    const double side = SWING_Y_MM + STRIKE_LANE_OUT_MM;
+    const double lane = SWING_Y_MM + STRIKE_LANE_OUT_MM;                /* object to the left when the club hits it */
+    const double side = STRIKE_PUSH_TURN ? STRIKE_PASS_MM : lane;       /* object to the left while driving past it */
     const double ahead = SWING_X_MM + OBJ_RADIUS_MM + STRIKE_GAP_MM - strike_trim();   /* object centre ahead of the axle at the strike spot (negative = behind) */
     const double L = GRAB_REACH_MM + STRIKE_BACK_MM;
     const double h = acos(-side / L);                                   /* drop heading, rad, between 90° and 180° */
     const double ux = cos(h), uy = sin(h);
+    /* the smooth push, relative to the object: at the contact the robot points to 90 + g, the object is 'lane' to its left and 'ahead' in front of the axle
+     * -> the axle is at (cx, cy) from the object. Then the robot turns right in place back to 90: the axle stays there and the club carries the object to
+     * (-lane, ahead) from the axle, so the object moves by (cx - lane, cy + ahead) */
+    const double g = DEG2RAD(STRIKE_CURVE_DEG);
+    const double cx = lane * cos(g) + ahead * sin(g), cy = lane * sin(g) - ahead * cos(g);
     /* open claw front-left tip: x = ox − GRAB_REACH·cos h + ROBOT_FRONT·cos h − HALF_WIDTH·sin h  ≥ STRIKE_WALL_CLEAR_MM */
     const double ox_min = STRIKE_WALL_CLEAR_MM - (ROBOT_FRONT_MM - GRAB_REACH_MM) * ux + ROBOT_HALF_WIDTH_MM * uy;
-    const double ox = fmax(STRIKE_OBJ_X_MM, ox_min), oy = STRIKE_OBJ_Y_MM;
+    const double ox = fmax(STRIKE_OBJ_X_MM - (STRIKE_PUSH_TURN ? cx - lane : 0.0), ox_min), oy = STRIKE_OBJ_Y_MM - (STRIKE_PUSH_TURN ? cy + ahead : 0.0);
     const double dx = ox - GRAB_REACH_MM * ux, dy = oy - GRAB_REACH_MM * uy;   /* drop axle */
-    const double ax = dx - STRIKE_PREDROP_MM * ux, ay = dy - STRIKE_PREDROP_MM * uy;   /* line up on the drop heading here (far enough from the wall to turn) */
+    const double ay = dy - STRIKE_PREDROP_MM * uy;   /* line up on the drop heading here (far enough from the wall to turn) */
     LOG("main", "wall strike: drop heading %.1f deg, object target (%.0f, %.0f) (wanted x %.0f, min %.0f), drop axle (%.0f, %.0f)",
         RAD2DEG(h), ox, oy, STRIKE_OBJ_X_MM, ox_min, dx, dy);
 
     /* 2026-12-20 (Felix): the object goes 8 cm from the wall, so correct x and the heading exactly first: reverse into the west wall
      * (rear touch sensor), then drive to the line-up point */
-    if (RECAL_BEFORE_DROP) {
-        if ((r = goto_drop(RECAL_ALIGN_X_MM, ay)) != MOVE_OK) return r;
-        if (position_align_wall(WALL_WEST) != 0) LOG("main", "wall strike: wall align failed, go on with the current position");
+    if (RECAL_BEFORE_DROP && position_since_wall() >= RECAL_SKIP_MM) {
+        /* 2026-12-21 (Felix): no right turn after the grab. Already facing away from the wall (heading about 0)? Then reverse straight back to it. */
+        position_get(&p);
+        bool lined_up = false;
+        if (fabs(wrap_deg(p.theta)) < 10.0 && p.x < 750.0 && p.y > 240.0 && p.y < dy - 60.0 * uy) {
+            r = p.x > RECAL_ALIGN_X_MM ? move_straight(RECAL_ALIGN_X_MM - p.x, DRIVE_MAX_SPEED) : MOVE_OK;
+            if (r == MOVE_ABORT_GAMEOVER) return r;
+            lined_up = r == MOVE_OK;
+        }
+        if (!lined_up && (r = goto_drop(RECAL_ALIGN_X_MM, ay)) != MOVE_OK) return r;
+        if (position_touch_wall(WALL_WEST) < 0) LOG("main", "wall strike: wall align failed, go on with the current position");
+        /* 2026-12-21: rear flat = drive straight on without a stop (the next leg starts at heading 0); not flat = first away from the wall, so it can turn */
+        position_get(&p);
+        if (fabs(wrap_deg(p.theta)) > 1.0) move_straight(50.0, 200);
     }
-    if ((r = goto_drop(ax, ay)) != MOVE_OK) return r;
+    /* 2026-12-21 (Felix): line up on the drop line at the y where the robot already is, so it drives straight on and then only turns left */
+    position_get(&p);
+    const double pre = clampd((dy - p.y) / uy, 60.0, 300.0);
+    const double lx = dx - pre * ux;
+    bool in_line = false;
+    if (fabs(wrap_deg(p.theta)) < 10.0 && p.x > lx && p.x < 750.0 && fabs(p.y - (dy - pre * uy)) < 20.0) {
+        /* the point is straight behind (object just grabbed, no wall touch needed): reverse to it instead of turning round twice */
+        LOG("main", "wall strike: %.0f mm since the last wall touch, reverse %.0f mm and turn left", position_since_wall(), p.x - lx);
+        r = move_straight(lx - p.x, DRIVE_MAX_SPEED);
+        if (r == MOVE_ABORT_GAMEOVER) return r;
+        in_line = r == MOVE_OK;
+    }
+    if (!in_line && (r = goto_drop(dx - pre * ux, dy - pre * uy)) != MOVE_OK) return r;
     if ((r = move_turn_to(RAD2DEG(h), TURN_MAX_SPEED)) != MOVE_OK) return r;
     position_get(&p);
     if ((r = move_straight((dx - p.x) * ux + (dy - p.y) * uy, STRIKE_SPEED)) != MOVE_OK) return r;
@@ -207,24 +247,66 @@ static move_result_t strike_at_wall(void)
 
     /* back off along the drop heading, turn right to 90°, drive forward */
     if ((r = move_straight(-STRIKE_BACK_MM, DRIVE_EMPTY_SPEED)) != MOVE_OK) return r;
-    gripper_close();
+    if (STRIKE_PUSH_TURN) gripper_move_empty(false);   /* 2026-12-21: fully closed, but does not wait: the claws close while the robot drives */
+    else gripper_close();
     if ((r = move_turn_to(90.0, TURN_MAX_SPEED)) != MOVE_OK) return r;
     position_get(&p);
-    const double ty = roy - ahead;
+    const double ty = roy - ahead;                                /* axle y where the club head touches the object */
     LOG("main", "wall strike: after the turn the object is %.0f mm to the left (want %.0f), drive %.0f mm forward",
-        p.x - rox, side, ty - p.y);
-    if ((r = move_straight(ty - p.y, STRIKE_SPEED)) != MOVE_OK) return r;
-    position_get(&p);
-    print_pose("strike spot");
-    LOG("main", "strike spot error: forward %+.0f mm, object to the left %.0f mm (want %.0f), heading %+.1f deg",
-        p.y - ty, p.x - rox, side, wrap_deg(p.theta - 90.0));
+        p.x - rox, side, (STRIKE_PUSH_TURN ? roy + cy : ty) - p.y);
+    if (STRIKE_PUSH_TURN) {
+        /* 2026-12-21 (Felix): one smooth drive, see STRIKE_PUSH_TURN in config.h. The left curve starts where it has to, so that it ends exactly at the contact */
+        const double shift = fmax(p.x - rox - cx, 10.0), up = fmin(roy + cy, STRIKE_OBJ_Y_MM - ahead + STRIKE_AXLE_EXTRA_MM) - p.y;
+        double r1 = shift / (1.0 - cos(g));
+        double s0 = up - r1 * sin(g);
+        if (s0 < 0) { s0 = 0; r1 = up / sin(g); }
+        const curve_seg_t seg[2] = { { s0, 0 }, { r1 * g, STRIKE_CURVE_DEG } };
+        LOG("main", "push turn: straight %.0f mm, left curve %.0f mm (radius %.0f), then turn right in place to 90 with the object", s0, seg[1].len_mm, r1);
+        if ((r = move_curve(seg, 2, STRIKE_SPEED, s0 + seg[1].len_mm - STRIKE_PRE_CONTACT_MM, STRIKE_PUSH_SPEED)) != MOVE_OK) return r;
+        print_pose("contact");
+        if ((r = move_turn_to(90.0, STRIKE_PUSH_SPEED)) != MOVE_OK) return r;
+        position_get(&p);
+        LOG("main", "object should now be at (%.0f, %.0f) = %.0f mm from the wall, %.0f mm from the midline", p.x - lane, p.y + ahead, p.x - lane, MIDLINE_Y_MM - p.y - ahead);
+        print_pose("strike spot");
+    } else {
+        if ((r = move_straight(ty - p.y, STRIKE_SPEED)) != MOVE_OK) return r;
+        position_get(&p);
+        print_pose("strike spot");
+        LOG("main", "strike spot error: forward %+.0f mm, object to the left %.0f mm (want %.0f), heading %+.1f deg",
+            p.y - ty, p.x - rox, side, wrap_deg(p.theta - 90.0));
+    }
+    /* 2026-12-21 (Felix): the claws must be fully closed before the swing, an open left claw blocks the sliding object */
+    if (STRIKE_PUSH_TURN && gripper_wait_empty() != 0) LOG("main", "wall strike: claws not fully closed");
     settle_and_fire();
+    move_back_off(STRIKE_LEAVE_MM, DRIVE_EMPTY_SPEED);   /* 2026-12-21: turning right here would bring a wheel too close to the midline (safety stop) */
+    if (STRIKE_PUSH_TURN) gripper_move_empty(true);   /* already open them for the next object while driving on */
     return MOVE_OK;
+}
+
+/* 2026-12-21 (Felix): only the rear touch sensor tells where a wall is, not the ultrasonic. y was never corrected (the robot came home 5 cm off), so
+ * after every strike: drive STRIKE_AWAY_MM toward the middle of the field (away from the side wall), face the midline, reverse into the back wall. */
+static void recal_y_at_back_wall(void)
+{
+    if (!RECAL_Y_AFTER_STRIKE || game_time_left_ms() < 10000 || !system_running()) return;
+    pose_t p;
+    position_get(&p);
+    if (move_turn_to(p.x < FIELD_WIDTH_MM / 2.0 ? 0.0 : 180.0, TURN_MAX_SPEED) != MOVE_OK) return;
+    if (move_straight(STRIKE_AWAY_MM, DRIVE_EMPTY_SPEED) != MOVE_OK) return;
+    if (move_turn_to(90.0, TURN_MAX_SPEED) != MOVE_OK) return;
+    position_get(&p);
+    const double before = p.y, fast = p.y - ROBOT_BACK_MM - 100.0;      /* fast until ~10 cm before the wall, then position_touch_wall goes on slowly */
+    if (fast > 0 && move_straight(-fast, DRIVE_EMPTY_SPEED) != MOVE_OK) { LOG("main", "back wall: way blocked, y not corrected"); return; }
+    int rc = position_align_wall(WALL_SOUTH);
+    LOG("main", "back wall touch after the strike -> %s (started at y %.0f)", rc == 0 ? "y corrected" : "failed", before);
 }
 
 static move_result_t place_and_strike(bool go_to_spot)
 {
-    if (go_to_spot && g_wall_strike) return strike_at_wall();   /* wall strike (always along the west wall: the club is on the robot's left) */
+    if (go_to_spot && g_wall_strike) {
+        move_result_t wr = strike_at_wall();
+        if (wr == MOVE_OK) recal_y_at_back_wall();
+        return wr;
+    }   /* wall strike (always along the west wall: the club is on the robot's left) */
     move_result_t r;
     pose_t p;
     double hd, ox, oy;
@@ -263,6 +345,8 @@ static move_result_t place_and_strike(bool go_to_spot)
     LOG("main", "strike spot error: forward %+.0f mm, left %+.0f mm, heading %+.1f deg",
         ef, el, wrap_deg(p.theta - hd));
     settle_and_fire();
+    move_back_off(STRIKE_LEAVE_MM, DRIVE_EMPTY_SPEED);   /* away from the midline before turning */
+    recal_y_at_back_wall();
     return MOVE_OK;
 }
 
@@ -845,7 +929,7 @@ static int return_home(void)
 {
     LOG("main", "going home, %d s left", game_time_left_ms() / 1000);
     const double hx = FX(HOME_X_MM), hy = START_Y_MM;
-    for (int attempt = 0; attempt < 3 && !game_is_over() && system_running(); attempt++) {
+    for (int attempt = 0; attempt < 3 && ff_wait_safety(); attempt++) {
         move_result_t r = search_goto(hx, hy, false);
         if (r == MOVE_OK) {
             move_turn_to(FTH(START_THETA_DEG), TURN_MAX_SPEED);
@@ -856,6 +940,15 @@ static int return_home(void)
         if (r == MOVE_ABORT_GAMEOVER) break;
     }
     return -1;
+}
+
+/* 2026-12-21 (Felix): every test ends at the start position: go home, then reverse until the rear touches the side wall again */
+static void test_go_home(void)
+{
+    if (game_is_over() || !system_running()) return;
+    if (return_home() != 0) { LOG("main", "test end: could not get back to the start position"); return; }
+    int rc = position_touch_wall(g_field_side == SIDE_LEFT ? WALL_WEST : WALL_EAST);
+    LOG("main", "test end: back at the start position (%s)", rc == 0 ? "rear touches the wall" : "rear touch not pressed, check by hand");
 }
 
 static void strategy_run(void)
@@ -910,7 +1003,7 @@ static void strategy_run(void)
         LOG("main", "shot #%d done, %d scans so far", shots, search_scan_count());
     }
     LOG("main", "game over: %d shots, %d scans", shots, search_scan_count());
-    if (!game_is_over() && system_running()) return_home();
+    test_go_home();   /* back to the start position, rear against the side wall */
 }
 
 /* ------------------------------------------------------------------ */
@@ -1129,6 +1222,7 @@ int main(int argc, char **argv)
     } else {
         usage(argv[0]);
     }
+    if (need_grip && strcmp(cmd, "run") && strcmp(cmd, "grip")) test_go_home();   /* strategy_run goes home by itself */
     print_pose("end");
     if (need_grip) gripper_park();             /* close the claws back to 0 (fully closed) so the assumption at the next start-up holds; must be before shutdown */
 

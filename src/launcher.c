@@ -86,6 +86,7 @@ int launcher_fire(int power_pct)
             t0 = now_ms();
         }
         rc = hal_motor_run_direct(MOTOR_LAUNCHER, power_pct);
+        bool boosted = false;
         int last_pos = -LAUNCH_WINDUP_DEG; uint64_t last_move = now_ms(), t_hit = 0;
         while (rc == 0) {
             if (hal_motor_get_pos(MOTOR_LAUNCHER, &pos) == 0) {
@@ -94,8 +95,18 @@ int launcher_fire(int power_pct)
                 if (pos > last_pos + 2) { last_pos = pos; last_move = now_ms(); }
             }
             /* blocked (object jammed, club stuck): don't keep pushing at full power, it strains the gears */
-            if (now_ms() - last_move > 200) { LOG("launcher", "club blocked at %d deg, stop pushing", pos); rc = -1; break; }
-            if (now_ms() - t0 > 1000) { rc = -1; break; }
+            if (now_ms() - last_move > (boosted ? LAUNCH_BOOST_MS : last_pos > LAUNCH_HIT_DEG + 20 ? LAUNCH_STUCK_PAST_MS : LAUNCH_STUCK_MS)) {
+                /* 2026-12-21: stuck before the follow-through angle: one short push at full power, so the club really swings through to the front */
+                if (LAUNCH_BOOST_MS > 0 && !boosted && pos < LAUNCH_FOLLOW_DEG) {
+                    boosted = true;
+                    last_move = now_ms();
+                    LOG("launcher", "club slow at %d deg, full power to swing through", pos);
+                    hal_motor_run_direct(MOTOR_LAUNCHER, 100);
+                    continue;
+                }
+                LOG("launcher", "club blocked at %d deg, stop pushing", pos); rc = -1; break;
+            }
+            if (now_ms() - t0 > 1500) { rc = -1; break; }
             sleep_ms(2);
         }
         hal_motor_stop(MOTOR_LAUNCHER, STOP_BRAKE);

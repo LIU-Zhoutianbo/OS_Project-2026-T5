@@ -104,6 +104,32 @@ int gripper_open(void)
     return rc;
 }
 
+/* 2026-12-21 (Felix: save time): move the EMPTY claws without waiting: the motor turns while the robot drives. The claws hold nothing,
+ * so 'closed' stays false (it means "holding an object"). gripper_wait_empty waits for the end of the move */
+static int empty_target = GRIP_OPEN_POS;
+int gripper_move_empty(bool open)
+{
+    if (!ready) return -1;
+    pthread_mutex_lock(&grip_lock);
+    empty_target = open ? GRIP_OPEN_POS : GRIP_CLOSE_POS;
+    int rc = hal_motor_run_to_abs(MOTOR_GRIPPER, empty_target, GRIP_SPEED, STOP_HOLD);
+    pthread_mutex_unlock(&grip_lock);
+    return rc;
+}
+
+int gripper_wait_empty(void)
+{
+    if (!ready) return -1;
+    pthread_mutex_lock(&grip_lock);
+    int p = 0;
+    uint64_t t0 = now_ms();
+    motor_wait_done(MOTOR_GRIPPER, empty_target, 5000);
+    hal_motor_get_pos(MOTOR_GRIPPER, &p);
+    LOG("gripper", "empty claws at %d (target %d), waited %llu ms", p, empty_target, (unsigned long long)(now_ms() - t0));
+    pthread_mutex_unlock(&grip_lock);
+    return abs(p - empty_target) > 30 ? -1 : 0;
+}
+
 int gripper_close(void)
 {
     if (!ready) return -1;

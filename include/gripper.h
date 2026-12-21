@@ -13,6 +13,8 @@
 
 int  gripper_init(void);       /* take the current position as the start position: OPEN if GRIP_START_OPEN (default), else GRIP_CLOSE_POS */
 int  gripper_open(void);       /* release / open, turn to GRIP_OPEN_POS */
+int  gripper_move_empty(bool open);   /* open / fully close the EMPTY claws, returns at once, the motor turns while the robot drives */
+int  gripper_wait_empty(void);        /* wait until that move is finished; 0 = got there */
 int  gripper_close(void);      /* grab, turn to GRIP_CLOSE_POS, then HOLD to keep the grip */
 int  gripper_grab(void);       /* close + check with the ultrasonic; if nothing was grabbed it opens again and returns -1 */
 bool gripper_has_ball(void);

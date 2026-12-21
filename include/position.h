@@ -34,6 +34,8 @@ void   position_set(double x, double y, double theta_deg);
 void   position_correct_axis(char axis, double value, double gain);   /* axis = 'x' / 'y' */
 double position_heading_cont(void);   /* continuous (not wrapped) heading, used by movement for relative turn control */
 
+double position_since_wall(void);     /* mm driven since the rear last touched a SIDE wall (or since the start) */
+int  position_touch_wall(wall_t w);   /* reverse against the wall and correct the position, stay there; 0 = touch sensor pressed, 1 = not pressed (assumed), -1 = failed */
 int position_align_wall(wall_t w);                    /* 0 = success */
 int position_us_correct(double gain, double *applied_mm);
 

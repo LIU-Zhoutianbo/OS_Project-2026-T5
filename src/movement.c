@@ -198,7 +198,8 @@ static double free_run(const pose_t *p, int dir, double want)
     for (double d = 10.0; d <= want; d += 10.0) {
         pose_t q = *p;
         q.x += dir * d * c; q.y += dir * d * sn;
-        if (body_near_fence(&q, 30.0) || q.y > ESCAPE_AXLE_Y_MAX) break;
+        /* 2026-12-21: near the midline, driving AWAY from it is always allowed (it was refused, so the robot could not back off after a strike) */
+        if (body_near_fence(&q, 30.0) || (q.y > ESCAPE_AXLE_Y_MAX && q.y > p->y)) break;
         run = d;
     }
     return run;
@@ -345,6 +346,69 @@ move_result_t move_turn(double deg, int max_speed)
         if (now_ms() - t0 > timeout) return finish(MOVE_TIMEOUT);
         periodic_wait(&next, CONTROL_PERIOD_MS);
     }
+    return finish(MOVE_OK);
+}
+
+/* 2026-12-21 (Felix: one smooth move instead of drive - stop - turn - stop): drive forward through n segments without stopping. Each segment is
+ * len_mm long and turns the robot by turn_deg (0 = straight, > 0 = left). The heading that belongs to the distance driven so far is known at every
+ * moment: feed-forward gives the two wheels the speeds for that curve, the heading error (gyro) corrects the rest.
+ * Speed: 'fast', but from slow_from_mm on only 'slow' (the club pushes the object there). */
+move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_from_mm, int slow)
+{
+    double total = 0;
+    for (int i = 0; i < n; i++) total += seg[i].len_mm;
+    if (total < STRAIGHT_TOL_MM) return MOVE_OK;
+    sensor_snapshot_t s;
+    state_get_sensors(&s);
+    const int l0 = s.tacho_l, r0 = s.tacho_r;
+    const double h0 = position_heading_cont();
+    const uint64_t t0 = now_ms();
+    const uint64_t timeout = (uint64_t)(total / (DRIVE_MIN_SPEED * MM_PER_COUNT) * 1000.0) + 2000;
+    uint64_t progress_t = t0;
+    double progress_mm = 0, max_err = 0;
+    struct timespec next;
+    periodic_init(&next);
+    for (;;) {
+        move_result_t a = check_abort();
+        if (a != MOVE_OK) return finish(a);
+        state_get_sensors(&s);
+        const uint64_t now = now_ms();
+        const double done = ((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT;
+        const double remain = total - done;
+        if (remain <= STRAIGHT_TOL_MM) break;
+
+        /* which segment: the heading we should have now, and the curvature (rad per mm) */
+        double href = h0, kappa = 0, at = 0;
+        for (int i = 0; i < n; i++) {
+            if (seg[i].len_mm <= 0) continue;
+            if (done < at + seg[i].len_mm) {
+                href += seg[i].turn_deg * fmax(done - at, 0.0) / seg[i].len_mm;
+                kappa = DEG2RAD(seg[i].turn_deg) / seg[i].len_mm;
+                break;
+            }
+            href += seg[i].turn_deg;
+            at += seg[i].len_mm;
+        }
+
+        double v = fmin(fast, DRIVE_MIN_SPEED + DRIVE_ACCEL * (now - t0) / 1000.0);
+        const double to_slow = fmax(slow_from_mm - done, 0.0);
+        v = fmin(v, sqrt((double)slow * slow + 2.0 * DRIVE_DECEL * to_slow / MM_PER_COUNT));
+        v = fmin(v, sqrt((double)DRIVE_MIN_SPEED * DRIVE_MIN_SPEED + 2.0 * DRIVE_DECEL * remain / MM_PER_COUNT));
+        v = fmax(v * safety_speed_scale(1), DRIVE_MIN_SPEED);
+
+        const double err = href - position_heading_cont();            /* > 0 = must turn more to the left */
+        if (fabs(err) > fabs(max_err)) max_err = err;
+        const double diff = v * kappa * AXLE_TRACK_MM / 2.0 + clampd(HEADING_KP * err, -0.5 * v, 0.5 * v);
+        if (drive_set((int)(v - diff), (int)(v + diff)) != 0) {
+            a = check_abort();
+            return finish(a != MOVE_OK ? a : MOVE_ERROR);
+        }
+        if (done - progress_mm > 3.0) { progress_mm = done; progress_t = now; }
+        else if (now - progress_t > STALL_TIMEOUT_MS) return finish(MOVE_STALLED);
+        if (now - t0 > timeout) return finish(MOVE_TIMEOUT);
+        periodic_wait(&next, CONTROL_PERIOD_MS);
+    }
+    LOG("move", "curve %.0f mm: heading change %+.1f deg, biggest heading error %+.1f deg", total, position_heading_cont() - h0, max_err);
     return finish(MOVE_OK);
 }
 

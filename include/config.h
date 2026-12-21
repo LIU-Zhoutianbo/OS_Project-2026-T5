@@ -83,23 +83,23 @@
 /* ---------- Field (mm), from the rules drawing ---------- */
 #define FIELD_WIDTH_MM       1200.0  /* 1m20 */
 #define FIELD_LENGTH_MM      2000.0  /* 2m, both halves together */
-#define MIDLINE_Y_MM         (FIELD_LENGTH_MM / 2.0)
+#define MIDLINE_Y_MM         990.0   /* 2026-12-21: 1000 -> 990, measured by Felix on the field: start axle -> back wall 55 cm, -> midline 44 cm. Used by the midline safety */
 /* The four corners of the field are not right angles, they are arcs (measured 2026-12-09):
  *   the arc's top is 4 cm from the real corner, and it runs along both walls to 2 cm from the corner before joining the wall.
  *   The rear of the robot is 15 cm wide (half width 75 mm), so when reversing into the back wall with the front facing the middle line, the axle x must be at least 95 (= 20 + 75)
  *   for the rear to sit flat against the back wall and not hit the arc first; for example (95, 120). Same for the side wall.
  *   The program does not model the arcs yet: in the corners the wall is at most ~4 cm closer than the rectangle, far less than SEARCH_WALL_MARGIN_MM (12 cm),
- *   so it is not mistaken for an object. At the start we hit the side wall at y = 500, far from the corner, so it is not affected. */
+ *   so it is not mistaken for an object. At the start we hit the side wall at y = START_Y_MM, far from the corner, so it is not affected. */
 #define FIELD_CORNER_ARC_MM  20.0    /* how far from the corner the arc runs along the wall */
 
 /* Start area: 30 x 30 cm, against the long side wall (on the left as seen by Robot 1) */
 #define START_AREA_MM        300.0
 #define START_AREA_Y0_MM     350.0   /* TODO updated by TING: the side of the start area nearest the x axis is 35 cm from the x axis */
 
-/* Start position (updated 2026-12-09): axle centre at (120, 500), claws pointing at (1200, 500), i.e. the front faces 0° (straight to the right).
- * x and the angle are Robot 1 view; wrap them with FX() / FTH() when used; with SIDE_RIGHT they become (1080, 500), facing 180°, automatically */
+/* Start position (updated 2026-12-09): axle centre at (120, START_Y_MM), claws pointing at (1200, START_Y_MM), i.e. the front faces 0° (straight to the right).
+ * x and the angle are Robot 1 view; wrap them with FX() / FTH() when used; with SIDE_RIGHT they become (1080, START_Y_MM), facing 180°, automatically */
 #define START_X_MM           120.0
-#define START_Y_MM           500.0
+#define START_Y_MM           550.0   /* 2026-12-21: 500 -> 550, measured by Felix on the competition field: axle at the start position -> back wall = 55 cm */
 #define START_THETA_DEG      0.0
 /* 2026-12-12: at the start, reverse into the side wall to correct x and heading or not (used by run / center / place).
  *   0 = don't hit it: trust the start position placed by hand. When placing the robot, the rear must sit "fully" flat against the side wall (then x and heading are right), with the axle START_Y_MM from our back line (then y is right).
@@ -152,20 +152,34 @@
                                       * west wall and strikes parallel to it, straight into robot 2's start area */
 #define STRIKE_WALL_FIELD2   0       /* field 2 = robot 2: the club is on the left, so it cannot strike parallel along its start wall; it shoots diagonally at robot 1's
                                       * start area from PLACE2_AXLE (old drop + aim method) */
-#define STRIKE_OBJ_X_MM      55.0    /* 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
+#define STRIKE_OBJ_X_MM      130.0   /* 2026-12-21 (Felix): object centre 13 cm from the long side when it is struck (after the push). Before: 55. 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
                                       * moves it out to the closest the claws allow (≈ 105 mm, see strike_at_wall log) */
-#define STRIKE_OBJ_Y_MM      875.0   /* 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
-#define INGAME_RECAL         1       /* 2026-12-20: 1 = at observation points near a wall, measure it with the ultrasonic (confirmed by backing off) and correct x / y */
+#define STRIKE_OBJ_Y_MM      (MIDLINE_Y_MM - 130.0)   /* 2026-12-21: always 13 cm from the real midline (860), strike axle y = 903. 2026-12-21: 865 -> 870 (Felix: 13 cm from the midline when it is struck), strike axle y = 913. 2026-12-21: 875 -> 865 (Felix: stop 1 cm further from the midline), strike axle y = 908. 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
+/* 2026-12-21 (Felix): the object kept touching the left wheel, because the claws leave the cube at the drop heading, crooked for the 90 deg strike.
+ * Now the robot pushes it straight with the club while driving a curve (wall strike only). The club motor does not move, it is locked (HOLD) at the ready position:
+ *   drop -> back off -> turn right to 90 -> ONE smooth drive: past the object, a curve to the left (the club then stands almost parallel to the crooked cube
+ *   and touches it), then (Felix: no more driving forward, saves distance) turn right IN PLACE back to 90, the club takes the object along and turns it straight -> swing.
+ *   The drop spot is calculated backwards from STRIKE_OBJ_Y_MM. */
+#define STRIKE_PUSH_TURN     1       /* 1 = as above; 0 = old way: drop at STRIKE_OBJ_Y_MM, drive up beside it and strike */
+#define STRIKE_PASS_MM       140.0   /* the object is this far to the left (centre to centre) while driving past it */
+#define STRIKE_CURVE_DEG     25.0    /* 2026-12-21: 20 -> 25. How far the curve goes to the left; the cube stands about 31 deg crooked. Larger = flatter contact, but the right wheel gets closer to the midline (25: 30 mm left, safety stop at 20) */
+#define STRIKE_AXLE_EXTRA_MM 3.0     /* object dropped too close to the midline: the axle still goes at most this far past the planned strike spot */
+#define STRIKE_PRE_CONTACT_MM 20.0   /* 2026-12-21: drive at normal speed until this much before the club can touch the object, only then at STRIKE_PUSH_SPEED */
+#define STRIKE_PUSH_SPEED    120     /* pushing speed (count/s), slow so the object does not slide ahead of the club */
+#define RECAL_Y_AFTER_STRIKE 1       /* 2026-12-21 (Felix): after every strike reverse into the back wall (rear touch sensor) to correct y; costs about 8 s */
+#define STRIKE_AWAY_MM       100.0   /* before that, drive this far toward the middle of the field */
+#define INGAME_RECAL         0       /* 2026-12-21: 1 -> 0 (Felix: walls only with the touch sensor, the ultrasonic is not reliable for this). 2026-12-20: 1 = at observation points near a wall, measure it with the ultrasonic (confirmed by backing off) and correct x / y */
 #define RECAL_MIN_MM         60.0    /* only walls whose expected distance from the sensor is in this range (17 cm range, minus the back-off) */
 #define RECAL_MAX_MM         140.0
 #define RECAL_BACK_MM        30.0    /* back off this much between the two readings: a wall reading grows by this much, a floor echo does not */
 #define RECAL_TOL_MM         12.0
 #define RECAL_GATE_MM        150.0   /* a correction larger than this is not trusted */
 #define RECAL_BEFORE_DROP    1       /* 2026-12-20: field 1 wall strike: reverse into the west wall (rear touch sensor) before the drop: exact x and heading */
+#define RECAL_SKIP_MM        800.0   /* 2026-12-21: driven less than this since the rear last touched a wall (or since the start) = position still exact, no wall touch before the drop (saves ~5 s and the turn to the right) */
 #define RECAL_ALIGN_X_MM     260.0   /* where to turn before reversing into the west wall (axle x; turning in place needs > 239) */
 #define STRIKE_BACK_MM       90.0    /* 2026-12-20: 70 → 80 → 90 (Felix), Felix: claw tips touched the object when turning. 2026-12-19: after dropping, reverse this much before turning right to 90° (claws clear of the object) */
 #define STRIKE_PREDROP_MM    150.0   /* 2026-12-19: line up on the drop heading this far before the drop spot, then drive straight in (turning closer to the wall would hit it) */
-#define STRIKE_WALL_CLEAR_MM 20.0    /* 2026-12-19: open claw tip must stay this far from the wall at the drop spot; limits how close the object can go (≈ 10 cm centre) */
+#define STRIKE_WALL_CLEAR_MM 70.0    /* 2026-12-21: 90 -> 70, otherwise the object cannot end 13 cm from the wall; about 3 cm really left. 2026-12-21: 70 -> 90 (Felix: 2 cm more room for the front claws and the club when turning). 2026-12-21: 100 -> 70 (Felix: 6 cm were left between the claw and the wall). 2026-12-21: 20 -> 60 -> 100 (Felix: the left claw touched the fence when opening; the push turn also moves the robot closer to the wall). Object dropped about 19 cm from the wall. 2026-12-19: open claw tip must stay this far from the wall at the drop spot; limits how close the object can go (≈ 10 cm centre) */
 #define LAUNCH_HEADING_OFFSET_DEG  0.0   /* if after testing the object always goes a fixed angle left/right of the front, put it here (counter-clockwise positive) */
 
 /* Strike point (robot frame, measure "the front edge of the club head when the club is vertical"). No change needed when switching sides: the club is always on the robot's left */
@@ -174,7 +188,10 @@
 #define STRIKE_LANE_OUT_MM   5.0     /* 2026-12-19 (2nd): 15 → 5, Felix: object 1 cm closer to the body, it flew off at an angle. 2026-12-19: the object passes this much further left than the club head centre (it rubbed the left wheel at 0). Larger = safer from the wheel, but hits more off-centre */
 #define STRIKE_GAP_MM        0.0     /* distance from the object's back edge to the club head's front edge. If the club is stopped by the block and can't reach the object → make it negative (e.g. -5) */
 #define LAUNCH_BACKOFF_MM    100.0   /* how far to reverse after putting the object down before turning: the object must be further from the axle than the claw turning radius 22 cm + object radius + margin */
-#define STRIKE_SETTLE_MS     300     /* 2026-12-19: after the robot has stopped at the strike spot, wait this long more before swinging */
+#define STRIKE_STILL_MS      200     /* 2026-12-21: wheels AND heading unchanged for this long = the robot stands still */
+#define STRIKE_STILL_MAX_MS  1000    /* 2026-12-21: 2500 -> 1000. Wait at most this long for that (the held wheels can tremble by a count, then it never looked still) */
+#define STRIKE_LEAVE_MM      150.0   /* 2026-12-21: after the strike reverse this much, away from the midline, before turning */
+#define STRIKE_SETTLE_MS     0       /* 2026-12-21: 300 -> 0 (Felix: no extra wait, STRIKE_STILL_MS already checks that the robot stands still). 2026-12-19: after the robot has stopped at the strike spot, wait this long more before swinging */
 #define STRIKE_SPEED         250     /* speed of the last forward drive at parking spot 2 (the object slides past the claws into the club's path), count/s */
 #define GRAB_REACH_MM        183.0   /* 2026-12-19 (3rd): 183 → 203 → back to 183 (Felix). Earlier: measured holding, sensor front → object near face = 48 mm → 110 + 48 + 25 = 183. Before: 175, 2026-12-13 measured: when holding, axle centre → object centre = 17.5 cm (object about 175 − 110 − 25 = 4 cm from the ultrasonic sensor) */
 
@@ -221,6 +238,9 @@
 
 /* ---------- Wall alignment / grab check (2026-12-12) ---------- */
 #define REAR_TOUCH           1       /* 1 = touch sensor at the back, reversing into the wall presses it; 0 = not fitted, watch for the wheels stopping (unreliable when slipping) */
+#define REAR_TOUCH_TILT_DEG  5.0     /* 2026-12-21 (Felix): the touch sensor sits at the rear RIGHT and was not pressed fully when the whole rear hit the wall flat:
+                                      * reverse with the front turned this much to the right, so the sensor corner hits first; then push until the rear is flat */
+#define REAR_TOUCH_SIDE_MM   75.0    /* sensor this far right of the centre line (TODO measure; only used if the rear does not get flat) */
 #define ALIGN_EXTRA_MM       80.0    /* when reversing into a wall, reverse at most this much more than "the computed rear-to-wall distance" (so the wheels don't keep spinning when slipping) */
 #define GRIP_VERIFY_BACK_MM  60.0    /* after grabbing, reverse this much and look at the ultrasonic again: a held object moves with the robot (reading unchanged), a wall doesn't (reading grows) */
 #define GRIP_VERIFY_TOL_MM   30      /* ultrasonic readings (median) before and after reversing differ by more than this → not holding anything (it's a wall or something else in front) */
@@ -244,7 +264,7 @@
 #define HEADING_KI           20.0    /* 2026-12-19: integral term. With P only, a stronger motor leaves a constant heading error (~2°, drifted 35 mm right over 1 m); KI removes it */
 #define HEADING_I_MAX        100.0   /* anti-windup: the integral term adds at most this many count/s of speed difference */
 #define HEADING_CORR_FRAC    0.3     /* 2026-12-19: heading correction at most this fraction of the speed (was 0.5). When a wheel slips, a big correction only makes it spin more */
-#define TURN_MAX_SPEED       350
+#define TURN_MAX_SPEED       200     /* 2026-12-21: 350 -> 200 (Felix: turn slower) */
 #define TURN_HOLD_MAX_SPEED  120     /* 2026-12-19: 220 → 120, Felix: turning with the object is too fast. Was 220: */ //     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
 #define TURN_MIN_SPEED       60
 #define TURN_KP              6.0
@@ -326,12 +346,16 @@
 #define LAUNCH_AUTO_CAL      0       /* 2026-12-13 changed to 0: there is no stop block behind, so auto calibration keeps turning back a full turn and knocks the object away. Before start-up, put the club in the ready position by hand (LAUNCH_HIT_DEG degrees back from the strike point) */
 #define LAUNCH_HOME_SPEED    150     /* reverse speed during calibration (count/s), slow so nothing breaks */
 #define LAUNCH_CAL_TIMEOUT_MS 3000   /* reversed this long without getting stuck → calibration failed (check the stop block, LAUNCHER_DIR) */
-#define LAUNCH_HIT_DEG       90      /* TODO measure: how many degrees from the ready position to "club vertical, just hitting the object". SWING_X/Y_MM are measured at this angle */
+#define LAUNCH_HIT_DEG       0       /* 2026-12-21: 90 -> 0 (Felix): the ready position IS the club perpendicular to the ground, there it touches the object. SWING_X/Y_MM are measured at this angle */
+#define LAUNCH_STUCK_MS      200     /* no movement for this long during the swing = blocked, stop pushing */
+#define LAUNCH_STUCK_PAST_MS 80      /* 2026-12-21: same, once the club is 20 deg past the object (already hit): stop sooner, saves the gears */
+#define LAUNCH_FOLLOW_DEG    60      /* 2026-12-21 (Felix): the swing goes from the wind-up (-LAUNCH_WINDUP_DEG) through the vertical to at least this angle in front. Stuck before it: full power for LAUNCH_BOOST_MS */
+#define LAUNCH_BOOST_MS      0       /* 2026-12-21: 300 -> 0: at 38 deg the club did not move at all with full power (hard stop), it only strains the gears. extra full-power push when the club gets stuck before LAUNCH_FOLLOW_DEG; still stuck after that = give up */
 #define LAUNCH_ANGLE_DEG     170     /* TODO measure: where to brake in the swing (must be > LAUNCH_HIT_DEG, and must not hit the body or the floor) */
-#define LAUNCH_POWER_PCT     100     /* swing speed, % of top speed. Force = club head speed: making the club longer works best */
+#define LAUNCH_POWER_PCT     80      /* 2026-12-21: 70 -> 80 (Felix: a bit more, the strike spot is now further from the midline). 2026-12-21: 100 (slides too far) -> 60 (a bit too short) -> 70 (Felix). swing speed, % of top speed. Force = club head speed: making the club longer works best */
 #define LAUNCH_DIRECT        1       /* 2026-12-19: 1 = swing with raw motor power (LAUNCH_POWER_PCT % duty, no speed regulation): stronger hit. 0 = old regulated run to LAUNCH_ANGLE_DEG */
 #define LAUNCH_WINDUP_DEG    90      /* 2026-12-20: 60 → 90 (Felix: object still slides too short). 2026-12-19: before a direct swing, pull the club this many degrees further back (slowly) for a longer run-up. Watch that it does not hit the body; 0 = off */
-#define LAUNCH_DIRECT_BRAKE_DEG 140  /* 2026-12-19: with LAUNCH_DIRECT, brake when the club passes this angle (it overshoots; check the log "stopped at" stays well clear of the body/floor) */
+#define LAUNCH_DIRECT_BRAKE_DEG 50   /* 2026-12-21: 140 -> 50 (Felix: swinging to 60 deg in front is enough); it runs on ~10 deg after the brake. 2026-12-19: with LAUNCH_DIRECT, brake when the club passes this angle (it overshoots; check the log "stopped at" stays well clear of the body/floor) */
 #define LAUNCH_RELOAD_TRIES  3       /* 2026-12-20: tries to bring the club back to the ready position after a swing */
 #define LAUNCH_READY_TOL_DEG 8       /* 2026-12-20: club counts as "at the ready position" within this many degrees */
 #define LAUNCH_RETURN_SPEED  200     /* speed back to the ready position (count/s) */
@@ -346,6 +370,6 @@
 #define ESCAPE_SIDESTEP_MM     200.0   /* ... and drive this far, so the next try passes beside the obstacle */
 #define ESCAPE_ATTEMPTS        2       /* escapes per goal before giving it up (the caller picks another goal) */
 #define RETURN_RESERVE_MS      30000   /* no new object when less than this is left: drive back to the start area */
-#define HOME_X_MM              170.0   /* "home" = where start_from_wall() leaves the robot (Robot 1 view), inside the start area */
+#define HOME_X_MM              240.0   /* 2026-12-21: 170 -> 240 (Felix: more room for the claws and the club). The robot turns here to the start heading: claws reach 219 mm, club 183 mm; then it reverses to the side wall */
 
 #endif

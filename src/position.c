@@ -9,6 +9,7 @@
 /* the position module's own data with its own mutex (whoever owns the data provides the lock) */
 static pthread_mutex_t pos_lock = PTHREAD_MUTEX_INITIALIZER;
 static pose_t pose;
+static double since_wall;     /* mm driven (forward and backward) since the rear last touched a SIDE wall */
 static double heading_cont;   /* continuous fused heading */
 static double heading_off;    /* pose.theta = wrap(heading_cont + heading_off) */
 
@@ -42,6 +43,7 @@ static void *position_thread(void *arg)
         pose.x += ds * cos(th_mid);
         pose.y += ds * sin(th_mid);
         heading_cont += dth;
+        since_wall += fabs(ds);
         pose.theta = wrap_deg(heading_cont + heading_off);
         if (dt > 0) {
             pose.v     += 0.3 * (ds / dt - pose.v);       /* simple low-pass filter */
@@ -88,6 +90,14 @@ void position_set(double x, double y, double theta_deg)
     pthread_mutex_unlock(&pos_lock);
 }
 
+double position_since_wall(void)
+{
+    pthread_mutex_lock(&pos_lock);
+    double d = since_wall;
+    pthread_mutex_unlock(&pos_lock);
+    return d;
+}
+
 void position_correct_axis(char axis, double value, double gain)
 {
     pthread_mutex_lock(&pos_lock);
@@ -107,7 +117,8 @@ double position_heading_cont(void)
 /* ------------------------------------------------------------------ */
 /* Wall alignment: back facing the wall → reverse slowly until the wheels are stuck → push a bit more so the rear sits flat
  *          → the heading is the wall's normal direction, one coordinate = wall + ROBOT_BACK_MM          */
-int position_align_wall(wall_t w)
+/* reverse until the rear touches wall w and correct the position; the robot stays against the wall */
+int position_touch_wall(wall_t w)
 {
     double face;          /* direction of the front when the back faces the wall */
     switch (w) {
@@ -116,7 +127,6 @@ int position_align_wall(wall_t w)
     case WALL_EAST:  face = 180.0; break;
     default: return -1;
     }
-    if (move_turn_to(face, TURN_MAX_SPEED) != MOVE_OK) return -1;
 
     /* 2026-12-12 measured: when the rear pushes against the wall the wheels slip on the floor and the tacho keeps counting → it never gets "stuck",
      * it spins until the timeout, and the odometry thinks the robot keeps reversing (tens of cm too many, then every coordinate is wrong → hits walls).
@@ -131,6 +141,7 @@ int position_align_wall(wall_t w)
     sensor_snapshot_t ts;
     state_get_sensors(&ts);
     bool use_touch = REAR_TOUCH && ts.touch_ok;   /* touch sensor at the rear: pressed = touching the wall */
+    if (move_turn_to(wrap_deg(face - (use_touch ? REAR_TOUCH_TILT_DEG : 0.0)), TURN_MAX_SPEED) != MOVE_OK) return -1;   /* front a bit to the right: sensor corner first */
     move_result_t r = use_touch ? move_until_touch(-200, 4000, to_wall + ALIGN_EXTRA_MM)
                                 : move_until_stall(-200, 4000, to_wall + ALIGN_EXTRA_MM);
     if (r != MOVE_OK && r != MOVE_TIMEOUT) {
@@ -142,22 +153,38 @@ int position_align_wall(wall_t w)
             to_wall + ALIGN_EXTRA_MM, use_touch ? "rear touch sensor never pressed (check it)" : "no clean stall (wheels slipping?)");
     else
         LOG("position", "wall align: %s", use_touch ? "rear touch sensor pressed" : "stalled against the wall");
-    /* touching the wall, push gently for 300 ms more so both wheels are against it */
-    drive_set(-120, -120);
-    sleep_ms(300);
+    /* touching the wall, push on so the other rear corner comes against it too (tilted: it is still ~15 mm away) */
+    drive_set(-150, -150);
+    sleep_ms(use_touch ? 600 : 300);
     drive_stop(STOP_BRAKE);
     sleep_ms(150);   /* wait for the gyro to settle */
 
     pose_t p;
     position_get(&p);
-    switch (w) {
-    case WALL_SOUTH: position_set(p.x, ROBOT_BACK_MM, face); break;
-    case WALL_WEST:  position_set(ROBOT_BACK_MM, p.y, face); break;
-    case WALL_EAST:  position_set(FIELD_WIDTH_MM - ROBOT_BACK_MM, p.y, face); break;
+    /* 2026-12-21: rear flat against the wall = heading exactly 'face'. If the push did not turn it flat, keep the gyro heading and
+     * work out the distance from the corner that touches */
+    double off = wrap_deg(p.theta - face), dist = ROBOT_BACK_MM, th_new = face;
+    if (fabs(off) > REAR_TOUCH_TILT_DEG / 2.0) {
+        dist = ROBOT_BACK_MM * cos(DEG2RAD(off)) + REAR_TOUCH_SIDE_MM * fabs(sin(DEG2RAD(off)));
+        th_new = p.theta;
+        LOG("position", "wall align: rear not flat (%+.1f deg), keep the gyro heading", off);
     }
+    switch (w) {
+    case WALL_SOUTH: position_set(p.x, dist, th_new); break;
+    case WALL_WEST:  position_set(dist, p.y, th_new); break;
+    case WALL_EAST:  position_set(FIELD_WIDTH_MM - dist, p.y, th_new); break;
+    }
+    pthread_mutex_lock(&pos_lock);
+    if (w != WALL_SOUTH) since_wall = 0;   /* since_wall is about x: the back wall only corrects y */
+    pthread_mutex_unlock(&pos_lock);
     position_get(&p);
-    LOG("position", "wall align done -> x=%.1f y=%.1f th=%.1f", p.x, p.y, p.theta);
+    LOG("position", "wall align done -> x=%.1f y=%.1f th=%.1f (gyro said %+.1f deg from flat)", p.x, p.y, p.theta, off);
+    return r == MOVE_OK ? 0 : 1;
+}
 
+int position_align_wall(wall_t w)
+{
+    if (position_touch_wall(w) < 0) return -1;
     /* move away from the wall: when turning in place the rear corner's turning radius = sqrt(BACK² + HALF_WIDTH²); it must be further from the wall than that to turn */
     double clear = sqrt(ROBOT_BACK_MM * ROBOT_BACK_MM + ROBOT_HALF_WIDTH_MM * ROBOT_HALF_WIDTH_MM)
                    - ROBOT_BACK_MM + 20.0;
