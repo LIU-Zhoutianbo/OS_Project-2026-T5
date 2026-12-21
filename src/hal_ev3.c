@@ -117,11 +117,27 @@ int hal_motor_run_to_abs(motor_id_t m, int pos, int speed, stop_mode_t end)
 int hal_motor_stop(motor_id_t m, stop_mode_t mode)
 {
     if (!hal_motor_present(m)) return -1;
-    pthread_mutex_lock(&hal_lock);
-    set_tacho_stop_action_inx(msn[m], stop_inx(mode));
-    set_tacho_command_inx(msn[m], TACHO_STOP);
-    pthread_mutex_unlock(&hal_lock);
-    return 0;
+    /* 2026-12-21: read back whether the motor really stopped, and send the stop again if not. In a test on field 2 the right wheel seems to have
+     * run on for 3.5 s after the stop at the object (the robot turned about its left wheel while the claws closed) */
+    for (int attempt = 0; attempt < 4; attempt++) {
+        pthread_mutex_lock(&hal_lock);
+        set_tacho_stop_action_inx(msn[m], stop_inx(mode));
+        set_tacho_command_inx(msn[m], TACHO_STOP);
+        pthread_mutex_unlock(&hal_lock);
+        for (int k = 0; k < 3; k++) {                 /* the driver may need a few ms to report the new state */
+            FLAGS_T st = 0;
+            pthread_mutex_lock(&hal_lock);
+            size_t n = get_tacho_state_flags(msn[m], &st);
+            pthread_mutex_unlock(&hal_lock);
+            if (n > 0 && !(st & TACHO_RUNNING)) {
+                if (attempt > 0) LOG("hal", "motor %s: stopped after %d extra stop commands", mname[m], attempt);
+                return 0;
+            }
+            sleep_ms(2);
+        }
+    }
+    LOG("hal", "motor %s: still reports running after 4 stop commands", mname[m]);
+    return -1;
 }
 
 void hal_stop_all(stop_mode_t mode)

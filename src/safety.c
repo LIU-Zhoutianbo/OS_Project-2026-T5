@@ -93,6 +93,8 @@ static void *midline_thread(void *arg)
             position_get(&p);
         }
 
+        drive_stand_watch();
+
         double dist = axle_to_midline(&p);
         if (now >= cooldown_until || dist < MIDLINE_AXLE_STOP_MM / 2) {
             if (dist < MIDLINE_AXLE_STOP_MM && (approaching || dist < MIDLINE_AXLE_STOP_MM / 2)) {

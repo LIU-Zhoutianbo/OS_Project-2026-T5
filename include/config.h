@@ -150,8 +150,11 @@
  * Field 1 = midline on the robot's left at the start (-s 1 = SIDE_LEFT), field 2 = midline on the robot's right (-s 2 = SIDE_RIGHT). -w 0|1 overrides. */
 #define STRIKE_WALL_FIELD1   1       /* 2026-12-19 (Felix, field diagram): field 1 = robot 1. Both start areas touch the west fence, so robot 1 puts the object by the
                                       * west wall and strikes parallel to it, straight into robot 2's start area */
-#define STRIKE_WALL_FIELD2   0       /* field 2 = robot 2: the club is on the left, so it cannot strike parallel along its start wall; it shoots diagonally at robot 1's
-                                      * start area from PLACE2_AXLE (old drop + aim method) */
+#define STRIKE_WALL_FIELD2   1       /* 2026-12-21 (Felix): 0 -> 1, field 2 uses the same smooth route as field 1 (strike_at_wall), only turned: it strikes diagonally at robot 1's
+                                      * start area, because the club is on the left and it cannot strike parallel along its own wall. -w 0 = old drop + aim method (PLACE2_AXLE) */
+#define STRIKE2_OBJ_Y_MM     (MIDLINE_Y_MM - 100.0)   /* 2026-12-21 (Felix): field 2 strikes 3 cm further forward than field 1: object centre 10 cm from the midline */
+#define STRIKE2_LANE_OUT_MM  15.0    /* 2026-12-21 (Felix): field 2: object 1 cm further from the left wheel than in field 1 (STRIKE_LANE_OUT_MM). Flies off at an angle? -> back to 5 */
+#define STRIKE2_OBJ_X_MM     850.0   /* field 2 coordinates: object centre x when it is struck (y = STRIKE2_OBJ_Y_MM). Strike axle is then ~22 cm from our wall */
 #define STRIKE_OBJ_X_MM      130.0   /* 2026-12-21 (Felix): object centre 13 cm from the long side when it is struck (after the push). Before: 55. 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
                                       * moves it out to the closest the claws allow (≈ 105 mm, see strike_at_wall log) */
 #define STRIKE_OBJ_Y_MM      (MIDLINE_Y_MM - 130.0)   /* 2026-12-21: always 13 cm from the real midline (860), strike axle y = 903. 2026-12-21: 865 -> 870 (Felix: 13 cm from the midline when it is struck), strike axle y = 913. 2026-12-21: 875 -> 865 (Felix: stop 1 cm further from the midline), strike axle y = 908. 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
@@ -353,6 +356,7 @@
 #define LAUNCH_BOOST_MS      0       /* 2026-12-21: 300 -> 0: at 38 deg the club did not move at all with full power (hard stop), it only strains the gears. extra full-power push when the club gets stuck before LAUNCH_FOLLOW_DEG; still stuck after that = give up */
 #define LAUNCH_ANGLE_DEG     170     /* TODO measure: where to brake in the swing (must be > LAUNCH_HIT_DEG, and must not hit the body or the floor) */
 #define LAUNCH_POWER_PCT     80      /* 2026-12-21: 70 -> 80 (Felix: a bit more, the strike spot is now further from the midline). 2026-12-21: 100 (slides too far) -> 60 (a bit too short) -> 70 (Felix). swing speed, % of top speed. Force = club head speed: making the club longer works best */
+#define LAUNCH_POWER2_PCT    78      /* 2026-12-21: 75 -> 78, stopped at the near corner of the opponent start area. 2026-12-21: field 2 strike power, 80 slid a bit too far there (Felix); field 1 keeps LAUNCH_POWER_PCT */
 #define LAUNCH_DIRECT        1       /* 2026-12-19: 1 = swing with raw motor power (LAUNCH_POWER_PCT % duty, no speed regulation): stronger hit. 0 = old regulated run to LAUNCH_ANGLE_DEG */
 #define LAUNCH_WINDUP_DEG    90      /* 2026-12-20: 60 → 90 (Felix: object still slides too short). 2026-12-19: before a direct swing, pull the club this many degrees further back (slowly) for a longer run-up. Watch that it does not hit the body; 0 = off */
 #define LAUNCH_DIRECT_BRAKE_DEG 50   /* 2026-12-21: 140 -> 50 (Felix: swinging to 60 deg in front is enough); it runs on ~10 deg after the brake. 2026-12-19: with LAUNCH_DIRECT, brake when the club passes this angle (it overshoots; check the log "stopped at" stays well clear of the body/floor) */
@@ -370,6 +374,8 @@
 #define ESCAPE_SIDESTEP_MM     200.0   /* ... and drive this far, so the next try passes beside the obstacle */
 #define ESCAPE_ATTEMPTS        2       /* escapes per goal before giving it up (the caller picks another goal) */
 #define RETURN_RESERVE_MS      30000   /* no new object when less than this is left: drive back to the start area */
+#define HOME2_Y_ADD_MM         40.0    /* 2026-12-21 (Felix): field 2 ended 4 cm too far from the midline. The last bit, reversing tilted into the side wall and pushing flat, moves the robot
+                                        * away from the midline there (log: 25 mm, plus wheel slip), so it starts that this much closer to the midline. Field 1: moves the other way, only ~1 cm */
 #define HOME_X_MM              240.0   /* 2026-12-21: 170 -> 240 (Felix: more room for the claws and the club). The robot turns here to the start heading: claws reach 219 mm, club 183 mm; then it reverses to the side wall */
 
 #endif

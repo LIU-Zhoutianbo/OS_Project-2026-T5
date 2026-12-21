@@ -10,6 +10,11 @@
 #include <stdlib.h>
 
 static pthread_mutex_t drive_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool        should_stand;            /* last command was a stop (guarded by drive_lock) */
+static stop_mode_t stand_mode = STOP_BRAKE;
+static uint64_t    stand_since;             /* or: since the last repeated stop */
+static int         stand_l, stand_r;        /* wheel positions at that moment */
+static bool        stand_ref;
 static atomic_int override_depth = 0;   /* >0 表示 safety / timer 接管中（可巢狀） */
 
 const char *move_result_str(move_result_t r)
@@ -28,6 +33,7 @@ int drive_set(int left, int right)
     pthread_mutex_lock(&drive_lock);
     int rc = -1;
     if (!drive_override_active() && !game_is_over()) {            /* 拿鎖後再確認一次 */
+        should_stand = false;
         rc  = hal_motor_run_forever(MOTOR_LEFT, left);
         rc |= hal_motor_run_forever(MOTOR_RIGHT, right);
     }
@@ -41,6 +47,34 @@ void drive_stop(stop_mode_t mode)
     if (!drive_override_active()) {      /* 接管中由 safety 決定馬達狀態 */
         hal_motor_stop(MOTOR_LEFT, mode);
         hal_motor_stop(MOTOR_RIGHT, mode);
+        should_stand = true;
+        stand_mode = mode;
+        stand_since = now_ms();
+        stand_ref = false;
+    }
+    pthread_mutex_unlock(&drive_lock);
+}
+
+/* 2026-12-21: called every 10 ms by the midline thread. The wheels should stand still, but one keeps turning (a stop command got lost)?
+ * Then stop them again. Starts 150 ms after the stop (the robot rolls out first); 25 counts = 12 mm within 200 ms is far more than trembling. */
+void drive_stand_watch(void)
+{
+    sensor_snapshot_t s;
+    state_get_sensors(&s);
+    pthread_mutex_lock(&drive_lock);
+    const uint64_t now = now_ms();
+    if (should_stand && stand_mode != STOP_COAST && !drive_override_active() && now - stand_since >= 150) {
+        if (!stand_ref || now - stand_since >= 350) {
+            if (!stand_ref) stand_since = now - 150;
+            else stand_since += 200;
+            stand_l = s.tacho_l; stand_r = s.tacho_r; stand_ref = true;
+        } else if (abs(s.tacho_l - stand_l) > 25 || abs(s.tacho_r - stand_r) > 25) {
+            LOG("move", "WHEELS TURN although stopped (left %+d, right %+d counts) -> stop again", s.tacho_l - stand_l, s.tacho_r - stand_r);
+            hal_motor_stop(MOTOR_LEFT, stand_mode);
+            hal_motor_stop(MOTOR_RIGHT, stand_mode);
+            stand_since = now;
+            stand_ref = false;
+        }
     }
     pthread_mutex_unlock(&drive_lock);
 }
@@ -57,6 +91,7 @@ void drive_override_begin(void)
 void drive_override_force(int left, int right)
 {
     pthread_mutex_lock(&drive_lock);
+    should_stand = false;
     hal_motor_run_forever(MOTOR_LEFT, left);     /* game over 時 HAL 自己會拒絕 */
     hal_motor_run_forever(MOTOR_RIGHT, right);
     pthread_mutex_unlock(&drive_lock);

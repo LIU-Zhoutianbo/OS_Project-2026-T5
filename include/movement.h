@@ -34,6 +34,7 @@ const char *move_result_str(move_result_t r);
 /* Low level */
 int  drive_set(int left, int right);       /* count/s, forward is positive; returns -1 when not allowed */
 void drive_stop(stop_mode_t mode);
+void drive_stand_watch(void);          /* safety: stop the wheels again if they turn although they were stopped */
 
 /* High level (blocking) */
 move_result_t move_straight(double mm, int max_speed);          /* mm < 0 = reverse */
