@@ -25,6 +25,7 @@ typedef struct {
 int           search_find(search_target_t *out);     /* 0 = found; -1 = time up / program ending */
 move_result_t search_approach(search_target_t *t);   /* MOVE_OK = object is in the claws; MOVE_ERROR = lost it */
 move_result_t approach_confirm(double max_mm, bool *found);   /* drive forward, confirm the object with the ultrasonic, stop at the grab point */
+void          search_forget(double x, double y);     /* the object there is gone (grabbed or not found): do not drive around it any more */
 void          search_mark_failed(const search_target_t *t);
 int           search_scan_count(void);
 

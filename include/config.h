@@ -81,7 +81,7 @@
 #define DEFAULT_FIELD_SIDE   SIDE_LEFT
 
 /* ---------- Field (mm), from the rules drawing ---------- */
-#define FIELD_WIDTH_MM       1200.0  /* 1m20 */
+#define FIELD_WIDTH_MM       1220.0  /* 2026-12-21: 1200 -> 1220, field drawing (122 cm = 4 ft) */
 #define FIELD_LENGTH_MM      2000.0  /* 2m, both halves together */
 #define MIDLINE_Y_MM         990.0   /* 2026-12-21: 1000 -> 990, measured by Felix on the field: start axle -> back wall 55 cm, -> midline 44 cm. Used by the midline safety */
 /* The four corners of the field are not right angles, they are arcs (measured 2026-12-09):
@@ -154,7 +154,7 @@
                                       * start area, because the club is on the left and it cannot strike parallel along its own wall. -w 0 = old drop + aim method (PLACE2_AXLE) */
 #define STRIKE2_OBJ_Y_MM     (MIDLINE_Y_MM - 100.0)   /* 2026-12-21 (Felix): field 2 strikes 3 cm further forward than field 1: object centre 10 cm from the midline */
 #define STRIKE2_LANE_OUT_MM  15.0    /* 2026-12-21 (Felix): field 2: object 1 cm further from the left wheel than in field 1 (STRIKE_LANE_OUT_MM). Flies off at an angle? -> back to 5 */
-#define STRIKE2_OBJ_X_MM     850.0   /* field 2 coordinates: object centre x when it is struck (y = STRIKE2_OBJ_Y_MM). Strike axle is then ~22 cm from our wall */
+#define STRIKE2_OBJ_X_MM     (FIELD_WIDTH_MM - 350.0)   /* field 2 coordinates: object centre x when it is struck (y = STRIKE2_OBJ_Y_MM). Strike axle is then ~22 cm from our wall */
 #define STRIKE_OBJ_X_MM      130.0   /* 2026-12-21 (Felix): object centre 13 cm from the long side when it is struck (after the push). Before: 55. 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
                                       * moves it out to the closest the claws allow (≈ 105 mm, see strike_at_wall log) */
 #define STRIKE_OBJ_Y_MM      (MIDLINE_Y_MM - 130.0)   /* 2026-12-21: always 13 cm from the real midline (860), strike axle y = 903. 2026-12-21: 865 -> 870 (Felix: 13 cm from the midline when it is struck), strike axle y = 913. 2026-12-21: 875 -> 865 (Felix: stop 1 cm further from the midline), strike axle y = 908. 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
@@ -172,12 +172,15 @@
 #define RECAL_Y_AFTER_STRIKE 1       /* 2026-12-21 (Felix): after every strike reverse into the back wall (rear touch sensor) to correct y; costs about 8 s */
 #define STRIKE_AWAY_MM       100.0   /* before that, drive this far toward the middle of the field */
 #define INGAME_RECAL         0       /* 2026-12-21: 1 -> 0 (Felix: walls only with the touch sensor, the ultrasonic is not reliable for this). 2026-12-20: 1 = at observation points near a wall, measure it with the ultrasonic (confirmed by backing off) and correct x / y */
+#define RECAL_AFTER_SHOT     2       /* 2026-12-21 (Felix): in a game touch the walls only once, after this many strikes (back wall + side wall, about 19 s). Single tests: after every strike */
+#define RECAL_X_AFTER_STRIKE 1       /* 2026-12-21 (Felix): after the back wall also reverse into our side wall with empty claws: exact x for the next object. Not after the last one */
+#define RECAL_X_AT_Y_MM      260.0   /* do that at this y: away from the red corner piece (legs 10 cm) */
 #define RECAL_MIN_MM         60.0    /* only walls whose expected distance from the sensor is in this range (17 cm range, minus the back-off) */
 #define RECAL_MAX_MM         140.0
 #define RECAL_BACK_MM        30.0    /* back off this much between the two readings: a wall reading grows by this much, a floor echo does not */
 #define RECAL_TOL_MM         12.0
 #define RECAL_GATE_MM        150.0   /* a correction larger than this is not trusted */
-#define RECAL_BEFORE_DROP    1       /* 2026-12-20: field 1 wall strike: reverse into the west wall (rear touch sensor) before the drop: exact x and heading */
+#define RECAL_BEFORE_DROP    0       /* 2026-12-21: 1 -> 0 (Felix): no wall touch while an object is held, it wastes time; the walls are touched after each strike instead (RECAL_X_AFTER_STRIKE). 2026-12-20: field 1 wall strike: reverse into the west wall (rear touch sensor) before the drop: exact x and heading */
 #define RECAL_SKIP_MM        800.0   /* 2026-12-21: driven less than this since the rear last touched a wall (or since the start) = position still exact, no wall touch before the drop (saves ~5 s and the turn to the right) */
 #define RECAL_ALIGN_X_MM     260.0   /* where to turn before reversing into the west wall (axle x; turning in place needs > 239) */
 #define STRIKE_BACK_MM       90.0    /* 2026-12-20: 70 → 80 → 90 (Felix), Felix: claw tips touched the object when turning. 2026-12-19: after dropping, reverse this much before turning right to 90° (claws clear of the object) */
@@ -188,7 +191,7 @@
 /* Strike point (robot frame, measure "the front edge of the club head when the club is vertical"). No change needed when switching sides: the club is always on the robot's left */
 #define SWING_X_MM           -68.0   /* 2026-12-19 measured by Felix: club head front edge 6.8 cm BEHIND the wheel centre (was a guess of 30; strike missed, object 13.5 cm in front of the head). Original note: how many mm the front edge of the club head is in front of the axle (negative if behind the axle) */
 #define SWING_Y_MM           120.0   /* 2026-12-19 measured by Felix: 12 cm (was a guess of 140). Original note: how many mm the centre of the club head is to the "left" of the robot's centre line */
-#define STRIKE_LANE_OUT_MM   5.0     /* 2026-12-19 (2nd): 15 → 5, Felix: object 1 cm closer to the body, it flew off at an angle. 2026-12-19: the object passes this much further left than the club head centre (it rubbed the left wheel at 0). Larger = safer from the wheel, but hits more off-centre */
+#define STRIKE_LANE_OUT_MM   15.0    /* 2026-12-21: 5 -> 15 (Felix): the cube touched the left wheel when struck. Flies off at an angle? -> back to 5. 2026-12-19 (2nd): 15 → 5, Felix: object 1 cm closer to the body, it flew off at an angle. 2026-12-19: the object passes this much further left than the club head centre (it rubbed the left wheel at 0). Larger = safer from the wheel, but hits more off-centre */
 #define STRIKE_GAP_MM        0.0     /* distance from the object's back edge to the club head's front edge. If the club is stopped by the block and can't reach the object → make it negative (e.g. -5) */
 #define LAUNCH_BACKOFF_MM    100.0   /* how far to reverse after putting the object down before turning: the object must be further from the axle than the claw turning radius 22 cm + object radius + margin */
 #define STRIKE_STILL_MS      200     /* 2026-12-21: wheels AND heading unchanged for this long = the robot stands still */
@@ -202,16 +205,39 @@
  *   Method: turn slowly in place once, recording (heading, ultrasonic distance) while turning. Each reading is compared with "the distance the wall should be in this direction";
  *         a continuous stretch clearly closer than the wall = an object. See the explanation at the top of search.c for details.
  *   Observation points are all Robot 1 view; wrap them with FX() when used. The program automatically keeps observation points inside the area where "turning once in place will not hit a wall / touch the middle line". */
-/* Starting positions of the 5 objects (Robot 1 view, measured from the rules drawing, TODO check on the field).
- * We never grab using these (always found by scanning); they are only used to "drive around them" before the first scan */
-#define SEARCH_PRIOR_OBJECTS    { { 600.0, 500.0 }, { 600.0, 100.0 }, { 1100.0, 400.0 }, { 1100.0, 700.0 }, { 1100.0, 100.0 } }
+/* Starting positions of the 5 objects (Robot 1 view, field drawing 2026-12-12: P1..P5, with FX() also Q1..Q5 for field 2). x from our start-side fence, y from our short fence */
+#define SEARCH_PRIOR_OBJECTS    { { 610.0, 500.0 }, { 610.0, 100.0 }, { 1110.0, 700.0 }, { 1110.0, 400.0 }, { 1110.0, 100.0 } }
+/* 2026-12-21 (Felix): the objects start at known spots, so drive straight to them instead of scanning the field.
+ * Why the scan found nothing: the ultrasonic only sees 17 cm, it often gives a false ~7 cm echo that hides the object (it stays the same while driving, so only
+ * driving toward an object tells them apart), and at the first scan point (600, 300) the turning claws (radius 22 cm) could sweep P1 and P2 away (20 cm).
+ *   { spot number, heading (Robot 1 view), stand-off axle -> object, extra }; heading 999 = straight from where the robot is.
+ *   extra = look at most this many mm past the expected grab point. 2026-12-21 test: the objects at P2 and P4 were ~3 cm further than calculated.
+ *   P5 has less room (fence). P4 60 -> 35: with 60 the robot drove 4 cm further than in the two good runs, right up to the cylinder, which then fell over in the claws.
+ *   2026-12-21: P2 -45 -> -90 (from the middle, flat onto the face): at 45 deg the sensor looks at the edge of the cube, which throws the echo aside (seen only at
+ *   the last moment in one run, not at all in the next). P1 stands on that way, so P1 must come first. P5 stays at -45: the club or a claw would hit the side fence */
+/* P2 and P5 lie 10 cm from the fence: coming along the fence the claws would hit it */
+#define SPOT_PLAN               { { 1, 999.0, 330.0, 60.0 }, { 2, -90.0, 300.0, 60.0 }, { 4, 0.0, 300.0, 35.0 }, { 3, 0.0, 330.0, 60.0 }, { 5, -45.0, 330.0, 40.0 } }
+/* 2026-12-21 (Felix): P1, P2, P5 are cubes: all struck to the opponent's start area. P3, P4 are cylinders: only put into the centre circle, never struck.
+ * The two cylinders stand side by side in the circle (diameter 30 cm), each CENTER_SLOT_MM beside its centre: 16 cm apart, so the claws (9 cm to each side
+ * when open) do not touch the first one while the second is put down */
+#define SPOT_CYLINDERS          "34"
+#define CENTER_SLOT_MM          80.0
+#define SPOT_MIN_TIME_CENTER_MS 40000   /* like SPOT_MIN_TIME_MS, for a cylinder (shorter: no strike) */
+/* 2026-12-21 (Felix): after all spots were visited: count the objects that were placed, go back to the spots of the missing ones and look around them, further to the sides */
+#define OBJECTS_TOTAL           5
+#define SPOT_AROUND_DEG         { 0.0, 12.0, -12.0, 24.0, -24.0 }   /* from the stand-off: 24 deg = about 13 cm beside the spot */
+#define SPOT_AROUND_EXTRA_MM    60.0    /* look this much further than the spot (less if a fence is in the way) */
+#define SPOT_AROUND_FENCE_MM    12.0    /* the open claws stay at least this far from the fences while doing that */
+#define SPOT_AIM_DEG            10.0    /* not found: back to the stand-off, try again this much to the left and to the right */
+#define SPOT_WALL_BACKOFF_MM    100.0   /* grabbed next to a fence (P2, P5): back off this much before turning */
+#define SPOT_MIN_TIME_MS        55000   /* 2026-12-21: 45 -> 55 s. No new object when less time is left: P4 took 44 s until the club hit it, and carrying is slower now */
 #define SEARCH_AVOID_MM         (ROBOT_HALF_WIDTH_MM + OBJ_RADIUS_MM + 50.0)   /* driving paths stay at least this far from known objects (incl. 5 cm position error) */
 #define SEARCH_PHASE1_SCANS     10      /* first 10 scans of the game: only at observation points on the object side (opposite the start area) */
 #define SEARCH_P1_POINTS        { { 600.0, 300.0 }, { 870.0, 250.0 }, { 870.0, 560.0 } }   /* 2026-12-19: 3 points, each within ~28 cm of the prior object positions (17 cm range). Was { 850, 280 }, { 820, 720 }. Old note: */ //   /* phase 1 observation points, each ≥ 27 cm from the starting positions of all 5 objects */
 #define SEARCH_LANES            3       /* 2026-12-19: phase 2 searches along this many lanes parallel to the side walls (wall lane, middle, other wall lane) */
 #define SEARCH_LANE_STEP_MM     240.0   /* 2026-12-19: stop and scan every this many mm along a lane (sees ~28 cm around the axle) */
 #define SEARCH_STEP_MM          300.0   /* phase 2 zig-zag search over the whole field: spacing of observation points. For "one turn every 10 cm" change to 100 (much slower) */
-#define SEARCH_SCAN_SPEED       90      /* wheel speed while scanning, count/s → about 42°/s, one turn takes about 8.5 s; about one ultrasonic reading every 2° */
+#define SEARCH_SCAN_SPEED       60      /* wheel speed while scanning, count/s. 2026-12-21: 90 -> 60 (Felix: turned too fast to see anything), about 28 deg/s, one turn takes about 13 s. Only used after all known spots were visited */
 #define SEARCH_MAX_RANGE_MM     170.0   /* 2026-12-19: 800 → 170 (floor echo at 189). Was 800. Original note: ultrasonic readings beyond this are not treated as objects (echoes from small 4 cm high things are unreliable that far) */
 #define SEARCH_WALL_MARGIN_MM   50.0    /* 2026-12-19: 120 → 50 (Felix): objects 10 cm from the fence are only 7.5 cm closer than the wall. A reading must be this much closer
                                       * than the "expected wall distance" to count as an object; a wall mistaken for an object is caught by the approach confirmation */
@@ -244,6 +270,7 @@
 #define REAR_TOUCH_TILT_DEG  5.0     /* 2026-12-21 (Felix): the touch sensor sits at the rear RIGHT and was not pressed fully when the whole rear hit the wall flat:
                                       * reverse with the front turned this much to the right, so the sensor corner hits first; then push until the rear is flat */
 #define REAR_TOUCH_SIDE_MM   75.0    /* sensor this far right of the centre line (TODO measure; only used if the rear does not get flat) */
+#define TOUCH_EXTRA_MM       200.0   /* 2026-12-21: same as ALIGN_EXTRA_MM, but with the rear touch sensor: it tells when the wall is reached, so look for it further */
 #define ALIGN_EXTRA_MM       80.0    /* when reversing into a wall, reverse at most this much more than "the computed rear-to-wall distance" (so the wheels don't keep spinning when slipping) */
 #define GRIP_VERIFY_BACK_MM  60.0    /* after grabbing, reverse this much and look at the ultrasonic again: a held object moves with the robot (reading unchanged), a wall doesn't (reading grows) */
 #define GRIP_VERIFY_TOL_MM   30      /* ultrasonic readings (median) before and after reversing differ by more than this → not holding anything (it's a wall or something else in front) */
@@ -270,6 +297,14 @@
 #define TURN_MAX_SPEED       200     /* 2026-12-21: 350 -> 200 (Felix: turn slower) */
 #define TURN_HOLD_MAX_SPEED  120     /* 2026-12-19: 220 → 120, Felix: turning with the object is too fast. Was 220: */ //     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
 #define TURN_MIN_SPEED       60
+/* 2026-12-21: a standing cylinder fell over in the claws on the way to the strike. While something is held: slower, and starting / braking softly */
+#define HOLD_MAX_SPEED       200     /* count/s, straights (empty: DRIVE_MAX_SPEED) */
+#define HOLD_ACCEL           100.0   /* count/s^2 (empty: DRIVE_ACCEL) */
+#define HOLD_DECEL           200.0   /* count/s^2 (empty: DRIVE_DECEL) */
+#define HOLD_HEADING_KD      0.0     /* 2026-12-21 (Felix: the cylinder fell while driving straight): the gyro counts in 1 deg steps, each step gave a 40 count/s kick to the wheels (HEADING_KD) */
+#define HOLD_TURN_ACCEL      150.0   /* count/s^2, turns start softly (empty: at once) */
+#define HOLD_WALL_SPEED      120     /* count/s, reversing into the wall (empty: 200) */
+#define HOLD_WALL_PUSH       100     /* count/s, pushing the rear flat (empty: 150) */
 #define TURN_KP              6.0
 #define TURN_TOL_DEG         1.0
 #define STALL_TIMEOUT_MS     400     /* no progress for this long → considered stuck */
@@ -355,7 +390,11 @@
 #define LAUNCH_FOLLOW_DEG    60      /* 2026-12-21 (Felix): the swing goes from the wind-up (-LAUNCH_WINDUP_DEG) through the vertical to at least this angle in front. Stuck before it: full power for LAUNCH_BOOST_MS */
 #define LAUNCH_BOOST_MS      0       /* 2026-12-21: 300 -> 0: at 38 deg the club did not move at all with full power (hard stop), it only strains the gears. extra full-power push when the club gets stuck before LAUNCH_FOLLOW_DEG; still stuck after that = give up */
 #define LAUNCH_ANGLE_DEG     170     /* TODO measure: where to brake in the swing (must be > LAUNCH_HIT_DEG, and must not hit the body or the floor) */
-#define LAUNCH_POWER_PCT     80      /* 2026-12-21: 70 -> 80 (Felix: a bit more, the strike spot is now further from the midline). 2026-12-21: 100 (slides too far) -> 60 (a bit too short) -> 70 (Felix). swing speed, % of top speed. Force = club head speed: making the club longer works best */
+#define LAUNCH_POWER_PCT     80      /* 2026-12-21: 90 -> 80 again (Felix; the first cube had rubbed the left wheel, that slowed it down). 2026-12-21: 80 -> 90 (Felix: the first cube lay only 2 cm inside the opponent start area). 2026-12-21: 70 -> 80 (Felix: a bit more, the strike spot is now further from the midline). 2026-12-21: 100 (slides too far) -> 60 (a bit too short) -> 70 (Felix). swing speed, % of top speed. Force = club head speed: making the club longer works best */
+/* 2026-12-21 (Felix): all cubes were struck from the same place, so the next one ran into the one before. 1st, 2nd, 3rd strike of a game:
+ * SHOTn_SIDE_MM (n = field) = strike lane this much further from our side wall. A cube is 50 mm wide, the start area 300 mm: three lanes side by side */
+#define SHOT1_SIDE_MM        { 0.0, 70.0, 130.0 }
+#define SHOT2_SIDE_MM        { 0.0, 60.0, 115.0 }
 #define LAUNCH_POWER2_PCT    78      /* 2026-12-21: 75 -> 78, stopped at the near corner of the opponent start area. 2026-12-21: field 2 strike power, 80 slid a bit too far there (Felix); field 1 keeps LAUNCH_POWER_PCT */
 #define LAUNCH_DIRECT        1       /* 2026-12-19: 1 = swing with raw motor power (LAUNCH_POWER_PCT % duty, no speed regulation): stronger hit. 0 = old regulated run to LAUNCH_ANGLE_DEG */
 #define LAUNCH_WINDUP_DEG    90      /* 2026-12-20: 60 → 90 (Felix: object still slides too short). 2026-12-19: before a direct swing, pull the club this many degrees further back (slowly) for a longer run-up. Watch that it does not hit the body; 0 = off */

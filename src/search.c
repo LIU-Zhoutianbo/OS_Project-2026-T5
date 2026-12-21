@@ -161,6 +161,8 @@ static void known_forget_near(double x, double y, double r)
         if (hypot(known[i].x - x, known[i].y - y) < r) known_remove(i);
 }
 
+void search_forget(double x, double y) { known_forget_near(x, y, 150.0); }
+
 /* merge in the scan result: newly seen ones are added (replacing old ones nearby); old positions not seen during a full turn are removed */
 static void known_update(const search_target_t *c, int k, double rx, double ry)
 {
@@ -472,6 +474,7 @@ typedef struct {
     double done[FRONT_HIST]; double d[FRONT_HIST]; int n;
     double gap0; bool found; double last_d; double found_at;
     double prev_us_done; double prev_us;
+    double max;                     /* never drive further than this, a fence may be right behind the object */
 } front_watch_t;
 
 static double front_watch(double done, const sensor_snapshot_t *s, void *vctx)
@@ -485,7 +488,7 @@ static double front_watch(double done, const sensor_snapshot_t *s, void *vctx)
         /* keep following the object: accept readings close to where it should be */
         double expect = w->last_d - (done - w->found_at);
         if (ok && fabs(d - expect) < 30.0) { w->last_d = d; w->found_at = done; }
-        return w->found_at + w->last_d - w->gap0;
+        return fmin(w->found_at + w->last_d - w->gap0, w->max);
     }
     if (w->n == FRONT_HIST) { memmove(w->done, w->done + 1, sizeof(double) * (FRONT_HIST - 1)); memmove(w->d, w->d + 1, sizeof(double) * (FRONT_HIST - 1)); w->n--; }
     w->done[w->n] = done; w->d[w->n] = ok ? d : -1; w->n++;
@@ -500,7 +503,7 @@ static double front_watch(double done, const sensor_snapshot_t *s, void *vctx)
             LOG("approach", "%.0f -> %.0f mm while driving %.0f mm: it gets closer, it is the object", w->d[i], d, moved);
             w->found = true; w->last_d = d; w->found_at = done;
             LOG("approach", "object about %.0f mm ahead, stop in %.0f mm", d, d - w->gap0);
-            return done + d - w->gap0;
+            return fmin(done + d - w->gap0, w->max);
         }
         return -1;
     }
@@ -515,6 +518,7 @@ move_result_t approach_confirm(double max_mm, bool *found)
     memset(&w, 0, sizeof w);
     w.gap0 = GRAB_REACH_MM - US_OFFSET_MM - OBJ_RADIUS_MM;   /* object face → sensor when the object sits at the grab point */
     w.prev_us = -999;
+    w.max = max_mm;
     move_result_t r = move_straight_watch(max_mm, SEARCH_APPROACH_SPEED, front_watch, &w);
     *found = w.found;
     return r;

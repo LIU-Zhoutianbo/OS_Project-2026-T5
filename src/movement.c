@@ -134,7 +134,10 @@ move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn wa
     if (fabs(mm) < STRAIGHT_TOL_MM) return MOVE_OK;
     const int dir = mm > 0 ? 1 : -1;
     double target = fabs(mm);
-    const double vmax = clampi(abs(max_speed), DRIVE_MIN_SPEED, DRIVE_MAX_SPEED);
+    /* 2026-12-21: softer while an object is in the claws (a cylinder fell over) */
+    const bool hold = gripper_is_closed();
+    const double vmax = clampi(abs(max_speed), DRIVE_MIN_SPEED, hold ? HOLD_MAX_SPEED : DRIVE_MAX_SPEED);
+    const double acc = hold ? HOLD_ACCEL : DRIVE_ACCEL, dec = hold ? HOLD_DECEL : DRIVE_DECEL;
 
     sensor_snapshot_t s;
     state_get_sensors(&s);
@@ -168,8 +171,8 @@ move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn wa
         if (remain <= STRAIGHT_TOL_MM) break;
 
         /* 速度曲線：時間線性加速、依剩餘距離 sqrt 減速 (v^2 = v0^2 + 2ad)，再乘上 safety 的限速 */
-        double v_acc = DRIVE_MIN_SPEED + DRIVE_ACCEL * (now - t0) / 1000.0;
-        double v_dec = sqrt(DRIVE_MIN_SPEED * DRIVE_MIN_SPEED + 2.0 * DRIVE_DECEL * remain / MM_PER_COUNT);
+        double v_acc = DRIVE_MIN_SPEED + acc * (now - t0) / 1000.0;
+        double v_dec = sqrt(DRIVE_MIN_SPEED * DRIVE_MIN_SPEED + 2.0 * dec * remain / MM_PER_COUNT);
         double v = fmin(vmax * safety_speed_scale(dir), fmin(v_acc, v_dec));
         v = fmax(v, DRIVE_MIN_SPEED);
 
@@ -179,7 +182,7 @@ move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn wa
         integ = clampd(integ + err * CONTROL_PERIOD_MS / 1000.0, -HEADING_I_MAX / HEADING_KI, HEADING_I_MAX / HEADING_KI);
         /* the motor difference grows with speed, so the integral part is scaled by v / vmax: at the slow end of a straight it
          * no longer gives a large fixed speed difference (that turned the robot 2–4° left at the end of every side) */
-        double corr = HEADING_KP * err + HEADING_KI * integ * (v / vmax) + HEADING_KD * (err - prev_err);
+        double corr = HEADING_KP * err + HEADING_KI * integ * (v / vmax) + (hold ? HOLD_HEADING_KD : HEADING_KD) * (err - prev_err);
         prev_err = err;
         corr = clampd(corr, -HEADING_CORR_FRAC * v, HEADING_CORR_FRAC * v);
         if (fabs(corr) > fabs(max_corr)) max_corr = corr;
@@ -345,13 +348,14 @@ move_result_t move_straight_escape(double mm, int max_speed)
 move_result_t move_turn(double deg, int max_speed)
 {
     /* 2026-12-19: slower turns while an object is in the claws (it can slip out); the claws are closed while carrying an object */
-    const int turn_cap = gripper_is_closed() ? TURN_HOLD_MAX_SPEED : TURN_MAX_SPEED;
+    const bool hold = gripper_is_closed();
+    const int turn_cap = hold ? TURN_HOLD_MAX_SPEED : TURN_MAX_SPEED;
     const double vmax = clampi(abs(max_speed), TURN_MIN_SPEED, turn_cap);
     const double target = position_heading_cont() + deg;   /* 連續角度：可以轉超過 180° */
     const uint64_t t0 = now_ms();
     const uint64_t timeout = 1500 + (uint64_t)(fabs(deg) * 30);
     int settled = 0;
-    double best_err = 1e9;
+    double best_err = 1e9, last_err = 0;
     uint64_t progress_t = t0;
     struct timespec next;
     periodic_init(&next);
@@ -363,6 +367,9 @@ move_result_t move_turn(double deg, int max_speed)
         double err = target - position_heading_cont();
         uint64_t now = now_ms();
         /* 卡住偵測：一段時間誤差沒有變小（例如車尾頂著牆轉不動） */
+        /* 2026-12-21: turned past the target: start counting again, otherwise the way back never beats best_err and counts as "stuck" */
+        if (err * last_err < 0) { best_err = fabs(err); progress_t = now; }
+        last_err = err;
         if (fabs(err) < best_err - 0.5) { best_err = fabs(err); progress_t = now; }
         else if (fabs(err) >= TURN_TOL_DEG && now - progress_t > STALL_TIMEOUT_MS * 2) return finish(MOVE_STALLED);
         if (fabs(err) < TURN_TOL_DEG) {
@@ -372,6 +379,7 @@ move_result_t move_turn(double deg, int max_speed)
         } else {
             settled = 0;
             double w = clampd(TURN_KP * fabs(err), TURN_MIN_SPEED, vmax);
+            if (hold) w = fmin(w, TURN_MIN_SPEED + HOLD_TURN_ACCEL * (now - t0) / 1000.0);
             w = copysign(w, err);              /* err > 0 → 逆時針 → 右輪前進、左輪後退 */
             if (drive_set((int)-w, (int)w) != 0) {
                 a = check_abort();
@@ -511,7 +519,12 @@ move_result_t move_until_touch(int speed, unsigned timeout_ms, double max_mm)
         if (a != MOVE_OK) return finish(a);
         state_get_sensors(&s);
         if (s.touch_ok && s.touch) return finish(MOVE_OK);             /* 碰到牆了 */
-        if (drive_set(speed, speed) != 0) return finish(MOVE_ERROR);
+        int v = speed;
+        if (gripper_is_closed()) {      /* 2026-12-21: holding an object: start softly */
+            int cap = (int)(DRIVE_MIN_SPEED + HOLD_ACCEL * (now_ms() - t0) / 1000.0);
+            if (abs(v) > cap) v = v > 0 ? cap : -cap;
+        }
+        if (drive_set(v, v) != 0) return finish(MOVE_ERROR);
         double done = fabs(((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT);
         if (done > max_mm || now_ms() - t0 > timeout_ms) return finish(MOVE_TIMEOUT);
         periodic_wait(&next, CONTROL_PERIOD_MS);

@@ -1,5 +1,6 @@
 #include "position.h"
 #include "movement.h"
+#include "gripper.h"
 #include "robot_state.h"
 #include "config.h"
 #include "common.h"
@@ -141,21 +142,35 @@ int position_touch_wall(wall_t w)
     sensor_snapshot_t ts;
     state_get_sensors(&ts);
     bool use_touch = REAR_TOUCH && ts.touch_ok;   /* touch sensor at the rear: pressed = touching the wall */
-    if (move_turn_to(wrap_deg(face - (use_touch ? REAR_TOUCH_TILT_DEG : 0.0)), TURN_MAX_SPEED) != MOVE_OK) return -1;   /* front a bit to the right: sensor corner first */
-    move_result_t r = use_touch ? move_until_touch(-200, 4000, to_wall + ALIGN_EXTRA_MM)
-                                : move_until_stall(-200, 4000, to_wall + ALIGN_EXTRA_MM);
+    const double dir = wrap_deg(face - (use_touch ? REAR_TOUCH_TILT_DEG : 0.0));   /* front a bit to the right: sensor corner first */
+    move_result_t r = MOVE_ERROR;
+    for (int i = 0; i < 2 && r != MOVE_OK; i++) {
+        r = move_turn_to(dir, TURN_MAX_SPEED);
+        if (r == MOVE_ABORT_GAMEOVER || r == MOVE_ABORT_SAFETY) return -1;
+        /* 2026-12-21: it gave up here without a word (3.6 deg off) and the robot never drove back to the wall: say so and try again */
+        if (r != MOVE_OK) LOG("position", "wall align: turn -> %s", move_result_str(r));
+    }
+    pose_t pt;
+    position_get(&pt);
+    if (r != MOVE_OK && fabs(wrap_deg(pt.theta - dir)) > 10.0) return -1;   /* a few degrees off is fine, the wall turns the rear flat */
+    const bool hold = gripper_is_closed();
+    const double max_back = to_wall + (use_touch ? TOUCH_EXTRA_MM : ALIGN_EXTRA_MM);
+    const int back_speed = hold ? -HOLD_WALL_SPEED : -200;
+    const unsigned back_ms = 2000 + (unsigned)(max_back / (abs(back_speed) * MM_PER_COUNT) * 1000.0);
+    r = use_touch ? move_until_touch(back_speed, back_ms, max_back)
+                  : move_until_stall(back_speed, back_ms, max_back);
     if (r != MOVE_OK && r != MOVE_TIMEOUT) {
         LOG("position", "wall align: aborted (%s)", move_result_str(r));
         return -1;
     }
     if (r == MOVE_TIMEOUT)
         LOG("position", "wall align: backed %.0f mm, %s -- assume touching the wall",
-            to_wall + ALIGN_EXTRA_MM, use_touch ? "rear touch sensor never pressed (check it)" : "no clean stall (wheels slipping?)");
+            max_back, use_touch ? "rear touch sensor never pressed (check it)" : "no clean stall (wheels slipping?)");
     else
         LOG("position", "wall align: %s", use_touch ? "rear touch sensor pressed" : "stalled against the wall");
     /* touching the wall, push on so the other rear corner comes against it too (tilted: it is still ~15 mm away) */
-    drive_set(-150, -150);
-    sleep_ms(use_touch ? 600 : 300);
+    drive_set(hold ? -HOLD_WALL_PUSH : -150, hold ? -HOLD_WALL_PUSH : -150);
+    sleep_ms(use_touch ? (hold ? 900 : 600) : 300);
     drive_stop(STOP_BRAKE);
     sleep_ms(150);   /* wait for the gyro to settle */
 
