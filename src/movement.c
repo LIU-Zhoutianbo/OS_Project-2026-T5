@@ -129,6 +129,10 @@ move_result_t move_straight(double mm, int max_speed)
 /* 2026-12-19: move_straight with a watcher: called every control period with the distance driven so far and the latest sensors;
  * it may return a new (shorter or longer) total distance, or < 0 to keep the current one. The speed profile follows the new
  * target, so the robot slows down smoothly instead of stopping and starting again */
+static int hold_cap = HOLD_MAX_SPEED;   /* 2026-12-22: a cube can not fall over: it is carried faster than a cylinder */
+void move_set_hold_speed(int v) { hold_cap = v; }
+int move_hold_speed(void) { return hold_cap; }
+
 move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn watch, void *ctx)
 {
     if (fabs(mm) < STRAIGHT_TOL_MM) return MOVE_OK;
@@ -136,8 +140,8 @@ move_result_t move_straight_watch(double mm, int max_speed, straight_watch_fn wa
     double target = fabs(mm);
     /* 2026-12-21: softer while an object is in the claws (a cylinder fell over) */
     const bool hold = gripper_is_closed();
-    const double vmax = clampi(abs(max_speed), DRIVE_MIN_SPEED, hold ? HOLD_MAX_SPEED : DRIVE_MAX_SPEED);
-    const double acc = hold ? HOLD_ACCEL : DRIVE_ACCEL, dec = hold ? HOLD_DECEL : DRIVE_DECEL;
+    const double vmax = clampi(abs(max_speed), DRIVE_MIN_SPEED, hold ? hold_cap : DRIVE_MAX_SPEED);
+    const double acc = hold ? (hold_cap > HOLD_MAX_SPEED ? HOLD_CUBE_ACCEL : HOLD_ACCEL) : DRIVE_ACCEL, dec = hold ? HOLD_DECEL : DRIVE_DECEL;
 
     sensor_snapshot_t s;
     state_get_sensors(&s);
@@ -572,7 +576,7 @@ static bool goto_arc(const pose_t *p, double x, double y, int speed, move_result
         if (body_gap(px, py, ph) < GOTO_ARC_CLEAR_MM) return false;
     }
     const curve_seg_t seg[2] = { { la, arc }, { ls, 0.0 } };
-    const int v = gripper_is_closed() ? HOLD_MAX_SPEED : speed;
+    const int v = gripper_is_closed() ? hold_cap : speed;
     LOG("move", "goto (%.0f, %.0f): arc %+.0f deg (%.0f mm), then %.0f mm straight, no stop", x, y, arc, la, ls);
     *res = move_curve(seg, 2, v, la + ls - 150.0, DRIVE_MIN_SPEED * 2);
     return true;

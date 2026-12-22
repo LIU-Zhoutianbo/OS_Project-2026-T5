@@ -268,7 +268,7 @@ static move_result_t strike_at_wall(void)
     position_get(&p);
     const double rox = p.x + GRAB_REACH_MM * cos(DEG2RAD(p.theta)), roy = p.y + GRAB_REACH_MM * sin(DEG2RAD(p.theta));
     print_pose("drop spot");
-    gripper_open();
+    gripper_release();   /* 2026-12-22: open only part of the way, the claws close again for the push anyway */
     LOG("main", "object placed at (%.0f, %.0f): centre %.0f mm from the %s wall, %.0f mm from the midline", rox, roy, f1 ? rox : FIELD_WIDTH_MM - rox, f1 ? "left" : "right", MIDLINE_Y_MM - roy);
 
     /* back off along the drop heading, turn right to b, drive forward */
@@ -311,8 +311,8 @@ static move_result_t strike_at_wall(void)
     /* 2026-12-21 (Felix): the claws must be fully closed before the swing, an open left claw blocks the sliding object */
     if (STRIKE_PUSH_TURN && gripper_wait_empty() != 0) LOG("main", "wall strike: claws not fully closed");
     settle_and_fire();
+    if (STRIKE_PUSH_TURN) gripper_move_empty(true);   /* already open them for the next object while driving on (2026-12-22: already while backing off) */
     move_back_off(STRIKE_LEAVE_MM, DRIVE_EMPTY_SPEED);   /* 2026-12-21: turning right here would bring a wheel too close to the midline (safety stop) */
-    if (STRIKE_PUSH_TURN) gripper_move_empty(true);   /* already open them for the next object while driving on */
     return MOVE_OK;
 }
 
@@ -320,7 +320,7 @@ static move_result_t strike_at_wall(void)
  * after every strike: drive STRIKE_AWAY_MM toward the middle of the field (away from the side wall), face the midline, reverse into the back wall. */
 static void recal_y_at_back_wall(void)
 {
-    if (g_in_game && g_shot_nr + 1 != RECAL_AFTER_SHOT) return;        /* g_shot_nr counts this strike only later */
+    if (g_in_game) return;   /* 2026-12-22 (Felix): no back wall trip in a match (it cost ~19 s with the side wall); only the side wall touch around half time */
     if (!RECAL_Y_AFTER_STRIKE || game_time_left_ms() < 10000 || !system_running()) return;
     pose_t p;
     position_get(&p);
@@ -440,9 +440,13 @@ static move_result_t place_center(int slot)
 {
     /* slot -1 = the middle of the circle (single tests). 2026-12-21: 0 / 1 = first / second cylinder, right / left of the middle (Robot 1 view), driven at
      * straight from behind, so the claws pass beside the other cylinder. The right one first: the second comes from the right too and stays behind it */
-    const double sx = CENTER_TARGET_X_MM + (slot == 0 ? CENTER_SLOT_MM : -CENTER_SLOT_MM);
-    double ax = FX(slot < 0 ? CENTER_AXLE_X_MM : sx), ay = CENTER_AXLE_Y_MM;
-    double cx = FX(slot < 0 ? CENTER_TARGET_X_MM : sx), cy = CENTER_TARGET_Y_MM;
+    /* 2026-12-22: more places for objects found by the last scan (Felix: everything found then goes to the circle) */
+    static const double slots[][2] = CENTER_SLOTS;
+    const int ns = (int)(sizeof slots / sizeof slots[0]);
+    const double sdx = slot < 0 ? 0.0 : slots[slot % ns][0], sdy = slot < 0 ? 0.0 : slots[slot % ns][1];
+    const double sx = CENTER_TARGET_X_MM + sdx;
+    double ax = FX(slot < 0 ? CENTER_AXLE_X_MM : sx), ay = CENTER_AXLE_Y_MM + sdy;
+    double cx = FX(slot < 0 ? CENTER_TARGET_X_MM : sx), cy = CENTER_TARGET_Y_MM + sdy;
     pose_t p;
     position_get(&p);
     move_result_t r;
@@ -467,7 +471,7 @@ static move_result_t place_center(int slot)
         position_get(&p);
         double px = p.x + GRAB_REACH_MM * cos(DEG2RAD(p.theta)), py = p.y + GRAB_REACH_MM * sin(DEG2RAD(p.theta));
         print_pose("center spot");
-        if (gripper_open() != 0) LOG("main", "center: WARNING gripper_open failed (claws may still hold the object)");
+        if (gripper_release() != 0) LOG("main", "center: WARNING release failed (claws may still hold the object)");   /* 2026-12-22: part of the way, opens on while backing off */
         sleep_ms(CENTER_RELEASE_WAIT_MS);   /* 2026-12-13: wait until the claws are really open and the object is settled, then reverse */
         LOG("main", "center: object placed at about (%.0f, %.0f), %.0f mm from where it should be (%.0f, %.0f)", px, py, hypot(px - cx, py - cy), cx, cy);
     } else {
@@ -1062,7 +1066,8 @@ static move_result_t grab_curve(const spot_t *sp, int mode)
     const double dturn = wrap_deg(FTH(h1) - FTH(h0));
     LOG("spot", "%c%d (corner, along the %s fence) at (%.0f, %.0f): curve from (%.0f, %.0f) heading %.0f, %.0f mm, turn %+.0f deg, %s, %d s left", g_field_side == SIDE_LEFT ? 'P' : 'Q',
         sp->nr, sh ? "short" : "long", FX(ox), oy, FX(sx), sy, FTH(h0), la, dturn, mode == 2 ? "BLIND" : "looking", game_time_left_ms() / 1000);
-    gripper_open();
+    gripper_move_empty(true);   /* 2026-12-22: the claws open while the robot drives there */
+    move_set_hold_speed(strchr(SPOT_CYLINDERS, '0' + sp->nr) ? HOLD_MAX_SPEED : HOLD_CUBE_MAX_SPEED);
     move_result_t r = search_goto(FX(sx), sy, false);
     if (r == MOVE_STALLED) { move_back_off(100.0, DRIVE_EMPTY_SPEED); r = search_goto(FX(sx), sy, false); }
     if (r != MOVE_OK) { LOG("spot", "cannot get there: %s", move_result_str(r)); return r == MOVE_ERROR ? MOVE_STALLED : r; }
@@ -1079,6 +1084,7 @@ static move_result_t grab_curve(const spot_t *sp, int mode)
     position_get(&a);
     print_pose("curve end");
     bool found = false;
+    gripper_wait_empty();
     /* 2026-12-22: field 2 stopped 2.5 cm short of the cube (the claw tip came within 12 mm of the back wall by the calculated pose), Felix: 1.5 cm further */
     g_claw_margin = CORNER_FENCE_MM;
     if (mode == 2) {
@@ -1108,7 +1114,7 @@ static move_result_t grab_curve(const spot_t *sp, int mode)
     } else {
         LOG("spot", "%d not seen, back out", sp->nr);
     }
-    const int sp_out = found ? HOLD_MAX_SPEED : CURVE_SPEED;
+    const int sp_out = found ? move_hold_speed() : CURVE_SPEED;
     if ((r = move_straight(-hypot(b.x - a.x, b.y - a.y), sp_out)) != MOVE_OK) return r;
     if ((r = move_curve_back(&out, 1, sp_out)) != MOVE_OK) { LOG("spot", "curve back: %s", move_result_str(r)); return r; }
     print_pose("corner out");
@@ -1132,7 +1138,8 @@ static move_result_t grab_at_spot(const spot_t *sp, int mode)
     const double sx = ox - sp->standoff * c, sy = oy - sp->standoff * s;
     LOG("spot", "%c%d at (%.0f, %.0f): go to (%.0f, %.0f), heading %.0f, %d s left", g_field_side == SIDE_LEFT ? 'P' : 'Q', sp->nr, ox, oy, sx, sy, hd,
         game_time_left_ms() / 1000);
-    gripper_open();
+    gripper_move_empty(true);   /* 2026-12-22: the claws open while the robot drives to the stand-off */
+    move_set_hold_speed(strchr(SPOT_CYLINDERS, '0' + sp->nr) ? HOLD_MAX_SPEED : HOLD_CUBE_MAX_SPEED);
     move_result_t r = MOVE_OK;
     if (!direct || hypot(ox - p.x, oy - p.y) > sp->standoff + 20.0) r = search_goto(sx, sy, false);
     if (r == MOVE_STALLED) { move_back_off(100.0, DRIVE_EMPTY_SPEED); r = search_goto(sx, sy, false); }
@@ -1141,6 +1148,7 @@ static move_result_t grab_at_spot(const spot_t *sp, int mode)
     static const double aim_first[] = { 0.0, SPOT_AIM_DEG, -SPOT_AIM_DEG }, aim_around[] = SPOT_AROUND_DEG;
     const double *aim = around ? aim_around : aim_first;
     const int n_aim = mode == 2 ? 0 : around ? (int)(sizeof aim_around / sizeof aim_around[0]) : (int)(sizeof aim_first / sizeof aim_first[0]);
+    gripper_wait_empty();
     for (int i = 0; i < n_aim; i++) {
         position_get(&p);
         const double dir = RAD2DEG(atan2(oy - p.y, ox - p.x)) + aim[i];
@@ -1212,6 +1220,7 @@ static void strategy_run(void)
     /* time the blind round needs for all objects still missing */
 #define BLIND_NEED_MS() ({ int n_ = 0; for (int i_ = 0; i_ < N_SPOTS; i_++) if (spot_wanted(spot_plan[i_].nr) && !spot_done[i_]) n_ += is_cylinder(spot_plan[i_].nr) ? SPOT_MIN_TIME_CENTER_MS : SPOT_MIN_TIME_MS; n_; })
     int scan_until = -1;
+    bool recal_done = false;
     int in_circle = 0;          /* 2026-12-21 (Felix): cylinders (P3, P4) go to the centre circle, cubes (P1, P2, P5) are struck. Was: the first object to the circle */
     while (!game_is_over() && system_running()) {
         if (game_time_left_ms() < RETURN_RESERVE_MS) { LOG("main", "only %d s left: stop looking for objects, go home", game_time_left_ms() / 1000); break; }
@@ -1230,6 +1239,7 @@ static void strategy_run(void)
             if (round == 4) LOG("main", "nothing found: grab BLIND at the missing spots");
         }
         cur = -1;
+        bool scan_obj = false;
         if (next_spot < N_SPOTS) {
             /* 2026-12-21 (Felix): first the known starting spots, one after the other */
             const spot_t *sp = &spot_plan[next_spot++];
@@ -1264,6 +1274,7 @@ static void strategy_run(void)
         g_find_stop_left_ms = 0;
         if (fr == -2) { round = 4; next_spot = 0; LOG("main", "%d s left: stop scanning, grab BLIND at the missing spots", game_time_left_ms() / 1000); continue; }
         if (fr != 0) break;                 /* time is up */
+        move_set_hold_speed(HOLD_MAX_SPEED);   /* found by the scan: goes to the circle, carried like a cylinder */
         LOG("main", "target at (%.0f, %.0f), %d s left", t.x, t.y, game_time_left_ms() / 1000);
 
         move_result_t r = search_approach(&t);
@@ -1282,9 +1293,10 @@ static void strategy_run(void)
             const double d = hypot(FX(q[0]) - t.x, q[1] - t.y);
             if (!spot_done[i] && d < best) { best = d; cur = i; }
         }
-        if (cur >= 0) LOG("main", "taken for the missing object of spot %d", spot_plan[cur].nr);
+        if (cur >= 0) LOG("main", "taken for the missing object of spot %d; found by the scan: into the circle whatever it is", spot_plan[cur].nr);
+        scan_obj = true;    /* 2026-12-22 (Felix): at the end of the match, cube or cylinder, it goes to the centre circle */
         }
-        if (cur >= 0 && is_cylinder(spot_plan[cur].nr)) {
+        if (scan_obj || (cur >= 0 && is_cylinder(spot_plan[cur].nr))) {
             move_result_t cr = place_center(in_circle);
             if (cr != MOVE_OK && cr != MOVE_ABORT_GAMEOVER && gripper_is_closed()) {
                 LOG("main", "center failed (%s) with the object still held, try once more", move_result_str(cr));
@@ -1295,7 +1307,7 @@ static void strategy_run(void)
             if (cr != MOVE_OK) { LOG("main", "center failed: %s, search again", move_result_str(cr)); continue; }
             in_circle++;
             placed++;
-            spot_done[cur] = true;
+            if (cur >= 0) spot_done[cur] = true;
             LOG("main", "cylinder #%d is in the circle, %d of %d objects placed, %d s left", in_circle, placed, total, game_time_left_ms() / 1000);
             continue;
         }
@@ -1312,7 +1324,13 @@ static void strategy_run(void)
         placed++;
         if (cur >= 0) spot_done[cur] = true;
         LOG("main", "shot #%d done, %d scans so far, %d of %d objects placed", shots, search_scan_count(), placed, total);
-        if (shots == RECAL_AFTER_SHOT && placed < total && game_time_left_ms() > SPOT_MIN_TIME_CENTER_MS) recal_x_at_side_wall();
+        /* 2026-12-22 (Felix): touch a wall once, around half time, where the route is next to it anyway: right after a strike the robot stands
+         * about 27 cm from our side wall facing the midline; turn to face the field (the next spot is that way), reverse into the side wall: x and heading
+         * corrected for a few seconds. Was: after the 2nd strike, back wall + side wall, about 19 s */
+        if (!recal_done && placed < total && game_time_left_ms() <= GAME_DURATION_S * 1000 - RECAL_MID_AFTER_MS && game_time_left_ms() > SPOT_MIN_TIME_CENTER_MS) {
+            recal_done = true;
+            recal_x_at_side_wall();
+        }
     }
     LOG("main", "game over: %d shots, %d scans", shots, search_scan_count());
     test_go_home();   /* back to the start position, rear against the side wall */

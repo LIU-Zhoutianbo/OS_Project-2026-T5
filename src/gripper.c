@@ -110,6 +110,7 @@ static int empty_target = GRIP_OPEN_POS;
 int gripper_move_empty(bool open)
 {
     if (!ready) return -1;
+    if (open && GRIP_RECAL && need_recal) return gripper_open();   /* re-zero needs the slow blocking open */
     pthread_mutex_lock(&grip_lock);
     empty_target = open ? GRIP_OPEN_POS : GRIP_CLOSE_POS;
     int rc = hal_motor_run_to_abs(MOTOR_GRIPPER, empty_target, GRIP_SPEED, STOP_HOLD);
@@ -128,6 +129,26 @@ int gripper_wait_empty(void)
     LOG("gripper", "empty claws at %d (target %d), waited %llu ms", p, empty_target, (unsigned long long)(now_ms() - t0));
     pthread_mutex_unlock(&grip_lock);
     return abs(p - empty_target) > 30 ? -1 : 0;
+}
+
+/* 2026-12-22 (Felix: save time): put an object down. Open only GRIP_RELEASE_FRAC of the way (enough to let go), then go on opening without
+ * waiting while the robot backs off: about 1.5 s less than a full open */
+int gripper_release(void)
+{
+    if (!ready) return -1;
+    pthread_mutex_lock(&grip_lock);
+    const int rel = GRIP_CLOSE_POS + (int)((GRIP_OPEN_POS - GRIP_CLOSE_POS) * GRIP_RELEASE_FRAC);
+    int p0 = 0, p = 0;
+    hal_motor_get_pos(MOTOR_GRIPPER, &p0);
+    uint64_t t0 = now_ms();
+    int rc = move_to(rel, STOP_HOLD);
+    hal_motor_get_pos(MOTOR_GRIPPER, &p);
+    closed = false;
+    empty_target = GRIP_OPEN_POS;
+    hal_motor_run_to_abs(MOTOR_GRIPPER, GRIP_OPEN_POS, GRIP_SPEED, STOP_HOLD);
+    LOG("gripper", "release: %d -> %d in %llu ms, opening on while driving", p0, p, (unsigned long long)(now_ms() - t0));
+    pthread_mutex_unlock(&grip_lock);
+    return rc == 0 && abs(p - rel) <= 60 ? 0 : -1;
 }
 
 int gripper_close(void)

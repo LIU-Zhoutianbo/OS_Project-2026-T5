@@ -130,7 +130,7 @@
 #define CENTER_DIRECT        1       /* 2026-12-22: 1 = drive straight to the place and turn toward the circle there; 0 = old way via the staging point below it */
 #define CENTER_STAGE_MM      150.0   /* how far straight behind the stop point the staging point is */
 #define CENTER_APPROACH_SPEED 250    /* speed from the staging point → stop point (count/s); slower so the object doesn't slip */
-#define CENTER_RELEASE_WAIT_MS 500   /* placing in the centre circle: how long to wait after opening the claws before reversing (ms) */
+#define CENTER_RELEASE_WAIT_MS 150   /* 2026-12-22: 500 -> 150, the claws open on while backing off. placing in the centre circle: how long to wait after opening the claws before reversing (ms) */
 #define PLACE_BACKOFF_MM     150.0   /* how far to reverse after putting the object down (claws leave the object) */
 
 /* ---------- Parking spots (Robot 1 view): changed to two stages on 2026-12-11 ----------
@@ -178,6 +178,7 @@
 #define RECAL_Y_AFTER_STRIKE 1       /* 2026-12-21 (Felix): after every strike reverse into the back wall (rear touch sensor) to correct y; costs about 8 s */
 #define STRIKE_AWAY_MM       100.0   /* before that, drive this far toward the middle of the field */
 #define INGAME_RECAL         0       /* 2026-12-21: 1 -> 0 (Felix: walls only with the touch sensor, the ultrasonic is not reliable for this). 2026-12-20: 1 = at observation points near a wall, measure it with the ultrasonic (confirmed by backing off) and correct x / y */
+#define RECAL_MID_AFTER_MS   70000   /* 2026-12-22 (Felix): in a match the one wall touch (side wall only) comes after the first strike that ends after this time (~half time) */
 #define RECAL_AFTER_SHOT     2       /* 2026-12-21 (Felix): in a game touch the walls only once, after this many strikes (back wall + side wall, about 19 s). Single tests: after every strike */
 #define RECAL_X_AFTER_STRIKE 1       /* 2026-12-21 (Felix): after the back wall also reverse into our side wall with empty claws: exact x for the next object. Not after the last one */
 #define RECAL_X_AT_Y_MM      260.0   /* do that at this y: away from the red corner piece (legs 10 cm) */
@@ -265,6 +266,9 @@
  * when open) do not touch the first one while the second is put down */
 #define SPOT_CYLINDERS          "34"
 #define CENTER_SLOT_MM          80.0
+/* 2026-12-22: places in the circle (Robot 1 view, from its centre): 1st and 2nd cylinder side by side, then objects found by the last scan
+ * 9 cm closer to our side (the robot can not reach over the midline). Circle radius 150, objects about 7 cm wide: at least 9 cm apart */
+#define CENTER_SLOTS            { { CENTER_SLOT_MM, 0.0 }, { -CENTER_SLOT_MM, 0.0 }, { 0.0, -90.0 }, { 100.0, -90.0 }, { -100.0, -90.0 } }
 #define SPOT_MIN_TIME_CENTER_MS 40000   /* like SPOT_MIN_TIME_MS, for a cylinder (shorter: no strike) */
 /* 2026-12-21 (Felix): after all spots were visited: count the objects that were placed, go back to the spots of the missing ones and look around them, further to the sides */
 #define OBJECTS_TOTAL           5
@@ -326,7 +330,7 @@
 #define US_READ_EVERY        5       /* read the ultrasonic every 5 periods (hardware about 10–15 Hz) */
 
 /* ---------- Motion control ---------- */
-#define DRIVE_MAX_SPEED      300     /* 2026-12-19: 700 → 450 → 300, right wheel slipped on the floor (spun in place; wheels in the air were equal). Was: tacho count/s (large motor max about 1050) */
+#define DRIVE_MAX_SPEED      380     /* 2026-12-22 (Felix: faster): 300 -> 380 (450 slipped on 12-19). 2026-12-19: 700 → 450 → 300, right wheel slipped on the floor (spun in place; wheels in the air were equal). Was: tacho count/s (large motor max about 1050) */
 #define DRIVE_MIN_SPEED      80
 #define DRIVE_EMPTY_SPEED    DRIVE_MAX_SPEED   /* 2026-12-20 (Felix): legs with empty claws (back-offs, repositioning, approach to the standoff) at full speed, was DRIVE_MAX_SPEED / 2 */
 #define DRIVE_ACCEL          300.0   /* 2026-12-19: 1500 → 600 → 300, gentler start so the wheels do not slip. Was: count/s^2, acceleration when starting */
@@ -341,6 +345,8 @@
 #define TURN_HOLD_MAX_SPEED  120     /* 2026-12-19: 220 → 120, Felix: turning with the object is too fast. Was 220: */ //     /* 2026-12-19: turn speed while the claws hold an object (professor: the robot is a bit too fast); estimate, tune on the real robot */
 #define TURN_MIN_SPEED       60
 /* 2026-12-21: a standing cylinder fell over in the claws on the way to the strike. While something is held: slower, and starting / braking softly */
+#define HOLD_CUBE_MAX_SPEED  300     /* 2026-12-22 (Felix: faster): a cube can not fall over, carried at 300 (a cylinder stays at HOLD_MAX_SPEED) */
+#define HOLD_CUBE_ACCEL      200.0   /* count/s^2 with a cube */
 #define HOLD_MAX_SPEED       200     /* count/s, straights (empty: DRIVE_MAX_SPEED) */
 #define HOLD_ACCEL           100.0   /* count/s^2 (empty: DRIVE_ACCEL) */
 #define HOLD_DECEL           200.0   /* count/s^2 (empty: DRIVE_DECEL) */
@@ -405,7 +411,8 @@
 #define GRIP_STOP_POS        2370    /* the fully-open mechanical stop (measured 2026-12-19) */
 #define GRIP_RECAL_OVERRUN   300     /* turn this much past the stop: corrects up to this much error. About 1 s extra per open at GRIP_RECAL_SPEED */
 #define GRIP_RECAL_SPEED     300     /* slow, so the slipping gears are not hammered */
-#define GRIP_SPEED           600     /* count/s. 2026-12-13: 900 slips (motor reaches the position, the claws don't follow), 400 is fine; trying 600. If it slips change back to 500 or 400 */
+#define GRIP_RELEASE_FRAC    0.55    /* 2026-12-22: putting an object down opens only this part of the way before backing off, then opens on while driving */
+#define GRIP_SPEED           750     /* 2026-12-22 (Felix: faster claws): 600 -> 750 (900 slipped on 12-13; check that the claws still follow). count/s. 2026-12-13: 900 slips (motor reaches the position, the claws don't follow), 400 is fine; trying 600. If it slips change back to 500 or 400 */
 #define GRIP_START_OPEN      1       /* 2026-12-19: 1 = at the start position the claws are OPEN (they must be open to stay inside the square start area); 0 = closed at GRIP_CLOSE_POS */
 #define GRIP_START_POS       (GRIP_OPEN_POS)   /* 2026-12-19: motor angle of the claws at the START pose (counted from fully closed = 0). It does NOT have to be fully open: if the start pose is
                                                 * narrower than fully open (so the robot fits the square), put the measured angle here, e.g. #define GRIP_START_POS 2200.
