@@ -127,6 +127,7 @@
  *   The claws may reach over the middle line (the rules allow it); safety only looks at the axle centre, so CENTER_AXLE_Y_MM must be less than the stop line 920 (see "Safety: middle line"). */
 #define CENTER_AXLE_X_MM     550.0   /* 2026-12-12 set by the user, to be measured and tuned tomorrow: where the axle stops when placing in the centre circle */
 #define CENTER_AXLE_Y_MM     800.0
+#define CENTER_DIRECT        1       /* 2026-12-22: 1 = drive straight to the place and turn toward the circle there; 0 = old way via the staging point below it */
 #define CENTER_STAGE_MM      150.0   /* how far straight behind the stop point the staging point is */
 #define CENTER_APPROACH_SPEED 250    /* speed from the staging point → stop point (count/s); slower so the object doesn't slip */
 #define CENTER_RELEASE_WAIT_MS 500   /* placing in the centre circle: how long to wait after opening the claws before reversing (ms) */
@@ -155,13 +156,14 @@
 #define STRIKE_WALL_FIELD2   1       /* 2026-12-21 (Felix): 0 -> 1, field 2 uses the same smooth route as field 1 (strike_at_wall), only turned: it strikes diagonally at robot 1's
                                       * start area, because the club is on the left and it cannot strike parallel along its own wall. -w 0 = old drop + aim method (PLACE2_AXLE) */
 #define STRIKE2_OBJ_Y_MM     (MIDLINE_Y_MM - 100.0)   /* 2026-12-21 (Felix): field 2 strikes 3 cm further forward than field 1: object centre 10 cm from the midline */
+#define STRIKE1_RIGHT_DEG    3.0     /* 2026-12-22: 0 -> 3 (Felix: -a 3 was the best of 3, 6, -o 15). field 1 strike turned this much to the right (away from our side wall), test with -a. Felix: the cube hit the side wall and bounced into the area */
 #define STRIKE2_RIGHT_DEG    20.0    /* 2026-12-21 (Felix): 10 -> 20. Field 2: the cube went far enough but drifted out of the opponent start area on the side of the field
                                         middle: the whole strike is turned this much further to the right (toward the side wall). 20 leaves only 23 mm between robot and side wall: not further */
 #define STRIKE2_LANE_OUT_MM  15.0    /* 2026-12-21: 30 -> 15 (Felix compared: better; further out the club only catches the corner of the cube). 2026-12-21: 25 -> 30 (Felix: further from the wheel, it slides too short). 2026-12-21: 15 -> 25 (Felix): 1 cm further from the left wheel, both fields. 2026-12-21 (Felix): field 2: object 1 cm further from the left wheel than in field 1 (STRIKE_LANE_OUT_MM). Flies off at an angle? -> back to 5 */
 #define STRIKE2_OBJ_X_MM     (FIELD_WIDTH_MM - 350.0)   /* field 2 coordinates: object centre x when it is struck (y = STRIKE2_OBJ_Y_MM). Strike axle is then ~22 cm from our wall */
 #define STRIKE_OBJ_X_MM      130.0   /* 2026-12-21 (Felix): object centre 13 cm from the long side when it is struck (after the push). Before: 55. 2026-12-19 (Felix): wanted object centre 55 mm from the left wall (side 3 cm, must be ≤ 30 cm). With the back-off / turn-right route the program
                                       * moves it out to the closest the claws allow (≈ 105 mm, see strike_at_wall log) */
-#define STRIKE_OBJ_Y_MM      (MIDLINE_Y_MM - 130.0)   /* 2026-12-21: always 13 cm from the real midline (860), strike axle y = 903. 2026-12-21: 865 -> 870 (Felix: 13 cm from the midline when it is struck), strike axle y = 913. 2026-12-21: 875 -> 865 (Felix: stop 1 cm further from the midline), strike axle y = 908. 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
+#define STRIKE_OBJ_Y_MM      (MIDLINE_Y_MM - 130.0)   /* 2026-12-22: back to 130 (Felix: at 110 the cube went too short twice, it ended closer to the side wall). 90 -> 110: at 90 the midline safety stopped the push (contact pose heading 110, the right wheel edge 2 cm from the line). Felix: push further (130 -> 90): strike axle y about 928, wheel front edge 6 cm from the midline (the safety stops at 2 cm).  2026-12-21: always 13 cm from the real midline (860), strike axle y = 903. 2026-12-21: 865 -> 870 (Felix: 13 cm from the midline when it is struck), strike axle y = 913. 2026-12-21: 875 -> 865 (Felix: stop 1 cm further from the midline), strike axle y = 908. 2026-12-19 (Felix): object centre 125 mm before the midline = its front side 10 cm from the midline. Strike axle y ≈ 875 + 43 = 918 */
 /* 2026-12-21 (Felix): the object kept touching the left wheel, because the claws leave the cube at the drop heading, crooked for the 90 deg strike.
  * Now the robot pushes it straight with the club while driving a curve (wall strike only). The club motor does not move, it is locked (HOLD) at the ready position:
  *   drop -> back off -> turn right to 90 -> ONE smooth drive: past the object, a curve to the left (the club then stands almost parallel to the crooked cube
@@ -220,7 +222,38 @@
  *   2026-12-21: P2 -45 -> -90 (from the middle, flat onto the face): at 45 deg the sensor looks at the edge of the cube, which throws the echo aside (seen only at
  *   the last moment in one run, not at all in the next). P1 stands on that way, so P1 must come first. P5 stays at -45: the club or a claw would hit the side fence */
 /* P2 and P5 lie 10 cm from the fence: coming along the fence the claws would hit it */
-#define SPOT_PLAN               { { 1, 999.0, 330.0, 60.0 }, { 2, -90.0, 300.0, 60.0 }, { 4, 0.0, 300.0, 35.0 }, { 3, 0.0, 330.0, 60.0 }, { 5, -45.0, 330.0, 40.0 } }
+/* 2026-12-22: 5th value = drive at a point this many mm beside the spot (Robot 1 x).
+ * P5: at -45 deg the sensor saw the EDGE of the cube and missed it 6 of 6 times. Straight down (-90) the robot can not turn after the grab: the rear and the
+ * club come to the side wall. -60 deg leaves the claws 1-2 cm from the wall / corner arc at the grab and 3 cm when turning after 10 cm back.
+ * If it is not found anywhere, the last round grabs blind at the spot */
+/* 2026-12-22 (Felix): order 1 2 5 4 3 (was 1 2 4 3 5): after P2 the corner spot P5 lies on the way along the short fence */
+#define SPOT_PLAN               { { 1, 999.0, 330.0, 60.0, 0.0 }, { 2, -90.0, 300.0, 60.0, 0.0 }, { 5, -60.0, 330.0, 30.0, 0.0 }, { 4, 0.0, 300.0, 35.0, 0.0 }, { 3, 0.0, 330.0, 60.0, 0.0 } }
+/* 2026-12-22 (Felix): the corner spot P5 is approached on a CURVE: the robot can not turn in place near the fence (claws, club), so it starts at
+ * CURVE_H0 and turns slowly while driving, toward the side wall, to CURVE_H1 (almost facing the back wall: the sensor sees a flat face of the cube).
+ * Then straight on with the sensor checking (CURVE_LOOK_MM before the grab point). Out the same way, reversing. P5's shift -30 = 3 cm toward the
+ * field middle. By calculation the robot stays 4 cm from the fence and the round corner */
+#define SPOT_CURVE_NR           5
+/* 2026-12-22 (Felix): along the SHORT fence (back wall): from -35 to -5 deg, almost facing the side wall, cube taken 3 cm toward the field (y + 30).
+ * This way passes over P2: used only when P2's object is gone (struck, or not in a -p test); else the old way along the long fence (-55 -> -85, x - 30).
+ * By calculation 2.4 cm from the fences / round corner, the turn at the curve start 2.5 cm from the back wall */
+#define CURVE_H0_DEG            -40.0   /* 2026-12-22: -35 -> -40 */
+#define CURVE_H1_DEG            -15.0   /* 2026-12-22 (Felix): stop turning once the robot points at P5, drive at it diagonally (was 0 = parallel to the back wall) */     /* 2026-12-22 (Felix): -5 -> 0, parallel to the back wall is enough */
+#define CURVE_SHORT_R_MM        400.0   /* 2026-12-22: 600 -> 400 with the end at -15: by calculation 6 cm from the back wall on the curve, 2 cm (claw tip to the round corner) at the grab, 6 cm when turning at the start */   /* 2026-12-22: 500 -> 600 with the end at 0 deg: 3.1 cm from the back wall on the curve, 3.8 cm when turning at its start */
+#define CURVE_DX_MM             0.0
+#define CURVE_DY_MM             25.0    /* 2026-12-22: 50 -> 25 with the diagonal end: aim 2.5 cm beside P5's centre, aimed at the centre the right claw tip would touch the round corner. Was 30 -> 50 */    /* 2026-12-22: 30 -> 50 (field 2: the left claw rubbed the back wall) */
+#define CURVE_LONG_H0_DEG       -55.0
+#define CURVE_LONG_H1_DEG       -85.0
+#define CURVE_LONG_DX_MM        -30.0
+#define CURVE_LONG_DY_MM        0.0
+#define CURVE_R_MM              500.0
+#define CURVE_LOOK_MM           120.0
+#define CURVE_END_TOL_DEG       2.0     /* after the curve: turn to CURVE_H1 only if further off than this */
+#define CURVE_SPEED             200
+#define UNSTUCK_DEG             12.0    /* 2026-12-22 (Felix): a stuck turn turns back this much the other way, then tries again */
+#define UNSTUCK_TRIES           2
+#define SCAN_MAX_MS             30000   /* 2026-12-22 (Felix: too long before the blind grab): scan the field at most this long, then grab blind */
+#define BLIND_EXTRA_MM          25.0    /* 2026-12-22: 15 -> 25 (Felix: 1 cm further).  2026-12-22 (Felix): the blind grab drives this much further than the calculated grab point */
+#define CORNER_R_MM             110.0   /* 2026-12-22 measured by Felix: each corner is a quarter circle, radius 11 cm, touching both fences */
 /* 2026-12-21 (Felix): P1, P2, P5 are cubes: all struck to the opponent's start area. P3, P4 are cylinders: only put into the centre circle, never struck.
  * The two cylinders stand side by side in the circle (diameter 30 cm), each CENTER_SLOT_MM beside its centre: 16 cm apart, so the claws (9 cm to each side
  * when open) do not touch the first one while the second is put down */
@@ -229,7 +262,7 @@
 #define SPOT_MIN_TIME_CENTER_MS 40000   /* like SPOT_MIN_TIME_MS, for a cylinder (shorter: no strike) */
 /* 2026-12-21 (Felix): after all spots were visited: count the objects that were placed, go back to the spots of the missing ones and look around them, further to the sides */
 #define OBJECTS_TOTAL           5
-#define SPOT_AROUND_DEG         { 0.0, 12.0, -12.0, 24.0, -24.0 }   /* from the stand-off: 24 deg = about 13 cm beside the spot */
+#define SPOT_AROUND_DEG         { 18.0, -18.0 }   /* 2026-12-22 (Felix: searching took too long): was 0, 12, -12, 24, -24 (0 was already tried in round 1). from the stand-off: 24 deg = about 13 cm beside the spot */
 #define SPOT_AROUND_EXTRA_MM    60.0    /* look this much further than the spot (less if a fence is in the way) */
 #define SPOT_AROUND_FENCE_MM    12.0    /* the open claws stay at least this far from the fences while doing that */
 #define SPOT_AIM_DEG            10.0    /* not found: back to the stand-off, try again this much to the left and to the right */
@@ -400,7 +433,7 @@
 #define LAUNCH_FOLLOW_DEG    60      /* 2026-12-21 (Felix): the swing goes from the wind-up (-LAUNCH_WINDUP_DEG) through the vertical to at least this angle in front. Stuck before it: full power for LAUNCH_BOOST_MS */
 #define LAUNCH_BOOST_MS      0       /* 2026-12-21: 300 -> 0: at 38 deg the club did not move at all with full power (hard stop), it only strains the gears. extra full-power push when the club gets stuck before LAUNCH_FOLLOW_DEG; still stuck after that = give up */
 #define LAUNCH_ANGLE_DEG     170     /* TODO measure: where to brake in the swing (must be > LAUNCH_HIT_DEG, and must not hit the body or the floor) */
-#define LAUNCH_POWER_PCT     80      /* 2026-12-21: 90 -> 80 again (Felix; the first cube had rubbed the left wheel, that slowed it down). 2026-12-21: 80 -> 90 (Felix: the first cube lay only 2 cm inside the opponent start area). 2026-12-21: 70 -> 80 (Felix: a bit more, the strike spot is now further from the midline). 2026-12-21: 100 (slides too far) -> 60 (a bit too short) -> 70 (Felix). swing speed, % of top speed. Force = club head speed: making the club longer works best */
+#define LAUNCH_POWER_PCT     83      /* 2026-12-22: 79 -> 83 (Felix: with the same settings as the good 17:35 run the cube went short 3 times, 83 right). 78 -> 79 (Felix: still a bit short). 2026-12-22: 76 -> 78 (Felix: 76 a bit short). 80 -> 76 (Felix: with the cube 25 mm out it goes straight but too far, out of the area). 2026-12-22: 80 -> 76 (Felix: with the cube 25 mm out it goes straight but too far, out of the area). 2026-12-21: 90 -> 80 again (Felix; the first cube had rubbed the left wheel, that slowed it down). 2026-12-21: 80 -> 90 (Felix: the first cube lay only 2 cm inside the opponent start area). 2026-12-21: 70 -> 80 (Felix: a bit more, the strike spot is now further from the midline). 2026-12-21: 100 (slides too far) -> 60 (a bit too short) -> 70 (Felix). swing speed, % of top speed. Force = club head speed: making the club longer works best */
 /* 2026-12-21 (Felix): all cubes were struck from the same place, so the next one ran into the one before. 1st, 2nd, 3rd strike of a game:
  * SHOTn_SIDE_MM (n = field) = strike lane this much further from our side wall. A cube is 50 mm wide, the start area 300 mm: three lanes side by side */
 #define SHOT1_SIDE_MM        { 0.0, 70.0, 130.0 }

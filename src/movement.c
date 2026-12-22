@@ -345,7 +345,25 @@ move_result_t move_straight_escape(double mm, int max_speed)
     }
 }
 
+static move_result_t move_turn_once(double deg, int max_speed);
+
+/* 2026-12-22 (Felix): a turn that gets stuck (e.g. the object in the claws caught on the tape on the floor): turn back the other way a little,
+ * that frees it, then try the rest of the turn again */
 move_result_t move_turn(double deg, int max_speed)
+{
+    const double target = position_heading_cont() + deg;
+    move_result_t r = move_turn_once(deg, max_speed);
+    for (int i = 0; i < UNSTUCK_TRIES && r == MOVE_STALLED; i++) {
+        const double rest = target - position_heading_cont();
+        if (fabs(rest) < TURN_TOL_DEG) return MOVE_OK;
+        LOG("move", "turn stuck with %+.0f deg to go: turn back %.0f deg the other way, then again", rest, UNSTUCK_DEG);
+        move_turn_once(-copysign(UNSTUCK_DEG, rest), max_speed);
+        r = move_turn_once(target - position_heading_cont(), max_speed);
+    }
+    return r;
+}
+
+static move_result_t move_turn_once(double deg, int max_speed)
 {
     /* 2026-12-19: slower turns while an object is in the claws (it can slip out); the claws are closed while carrying an object */
     const bool hold = gripper_is_closed();
@@ -396,7 +414,7 @@ move_result_t move_turn(double deg, int max_speed)
  * len_mm long and turns the robot by turn_deg (0 = straight, > 0 = left). The heading that belongs to the distance driven so far is known at every
  * moment: feed-forward gives the two wheels the speeds for that curve, the heading error (gyro) corrects the rest.
  * Speed: 'fast', but from slow_from_mm on only 'slow' (the club pushes the object there). */
-move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_from_mm, int slow)
+static move_result_t curve_impl(const curve_seg_t *seg, int n, int fast, double slow_from_mm, int slow, int sgn)
 {
     double total = 0;
     for (int i = 0; i < n; i++) total += seg[i].len_mm;
@@ -416,7 +434,7 @@ move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_fr
         if (a != MOVE_OK) return finish(a);
         state_get_sensors(&s);
         const uint64_t now = now_ms();
-        const double done = ((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT;
+        const double done = sgn * ((s.tacho_l - l0) + (s.tacho_r - r0)) * 0.5 * MM_PER_COUNT;   /* reversing: sgn = -1 */
         const double remain = total - done;
         if (remain <= STRAIGHT_TOL_MM) break;
 
@@ -437,12 +455,13 @@ move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_fr
         const double to_slow = fmax(slow_from_mm - done, 0.0);
         v = fmin(v, sqrt((double)slow * slow + 2.0 * DRIVE_DECEL * to_slow / MM_PER_COUNT));
         v = fmin(v, sqrt((double)DRIVE_MIN_SPEED * DRIVE_MIN_SPEED + 2.0 * DRIVE_DECEL * remain / MM_PER_COUNT));
-        v = fmax(v * safety_speed_scale(1), DRIVE_MIN_SPEED);
+        v = fmax(v * safety_speed_scale(sgn), DRIVE_MIN_SPEED);
 
         const double err = href - position_heading_cont();            /* > 0 = must turn more to the left */
         if (fabs(err) > fabs(max_err)) max_err = err;
         const double diff = v * kappa * AXLE_TRACK_MM / 2.0 + clampd(HEADING_KP * err, -0.5 * v, 0.5 * v);
-        if (drive_set((int)(v - diff), (int)(v + diff)) != 0) {
+        /* heading rate = (right - left) / track, the same formula forward and backward */
+        if (drive_set((int)(sgn * v - diff), (int)(sgn * v + diff)) != 0) {
             a = check_abort();
             return finish(a != MOVE_OK ? a : MOVE_ERROR);
         }
@@ -451,8 +470,19 @@ move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_fr
         if (now - t0 > timeout) return finish(MOVE_TIMEOUT);
         periodic_wait(&next, CONTROL_PERIOD_MS);
     }
-    LOG("move", "curve %.0f mm: heading change %+.1f deg, biggest heading error %+.1f deg", total, position_heading_cont() - h0, max_err);
+    LOG("move", "curve %s%.0f mm: heading change %+.1f deg, biggest heading error %+.1f deg", sgn < 0 ? "BACK " : "", total, position_heading_cont() - h0, max_err);
     return finish(MOVE_OK);
+}
+
+move_result_t move_curve(const curve_seg_t *seg, int n, int fast, double slow_from_mm, int slow)
+{
+    return curve_impl(seg, n, fast, slow_from_mm, slow, 1);
+}
+
+/* 2026-12-22: the same curve driven backward (turn_deg = heading change while reversing): to come out of a corner the way we went in */
+move_result_t move_curve_back(const curve_seg_t *seg, int n, int speed)
+{
+    return curve_impl(seg, n, speed, 0.0, speed, -1);
 }
 
 move_result_t move_turn_fine(double abs_deg)

@@ -142,7 +142,7 @@ static bool g_in_game;           /* strategy_run is running: touch the walls onl
 static int shot_slot(void) { return g_shot_nr < 2 ? g_shot_nr : 2; }
 
 static double g_lane_out = -999; /* test: option -o 35 = object this many mm further out than the club centre, instead of config.h */
-static double g_right_deg = -1;  /* test: option -a 8 = field 2 strike turned this much to the right instead of STRIKE2_RIGHT_DEG */
+static double g_right_deg = -1;  /* test: option -a 8 = strike turned this much to the right instead of STRIKE1_RIGHT_DEG / STRIKE2_RIGHT_DEG */
 static int g_power;              /* test: ./robot strike 1 85 = this power instead of config.h; 0 = config.h */
 
 static void settle_and_fire(void)
@@ -204,7 +204,7 @@ static move_result_t strike_at_wall(void)
     static const double lane_side[2][3] = { SHOT1_SIDE_MM, SHOT2_SIDE_MM };
     const double shift = lane_side[f1 ? 0 : 1][shot_slot()];                       /* whole route this much further from our side wall */
     const double strike_x = f1 ? STRIKE_OBJ_X_MM + shift : STRIKE2_OBJ_X_MM - shift;
-    const double b = f1 ? DEG2RAD(90.0) : atan2(AIM_Y_MM - obj_y, FX(AIM_X_MM) - STRIKE2_OBJ_X_MM) - DEG2RAD(LAUNCH_HEADING_OFFSET_DEG + (g_right_deg >= 0 ? g_right_deg : STRIKE2_RIGHT_DEG));
+    const double b = f1 ? DEG2RAD(90.0 - (g_right_deg >= 0 ? g_right_deg : STRIKE1_RIGHT_DEG)) : atan2(AIM_Y_MM - obj_y, FX(AIM_X_MM) - STRIKE2_OBJ_X_MM) - DEG2RAD(LAUNCH_HEADING_OFFSET_DEG + (g_right_deg >= 0 ? g_right_deg : STRIKE2_RIGHT_DEG));
     const double fx = cos(b), fy = sin(b), rx = sin(b), ry = -cos(b);  /* e_f, e_r */
     const double lane = SWING_Y_MM + (g_lane_out > -100 ? g_lane_out : f1 ? STRIKE_LANE_OUT_MM : STRIKE2_LANE_OUT_MM);                /* object to the left when the club hits it */
     const double side = STRIKE_PUSH_TURN ? STRIKE_PASS_MM : lane;       /* object to the left while driving past it */
@@ -443,14 +443,22 @@ static move_result_t place_center(int slot)
     const double sx = CENTER_TARGET_X_MM + (slot == 0 ? CENTER_SLOT_MM : -CENTER_SLOT_MM);
     double ax = FX(slot < 0 ? CENTER_AXLE_X_MM : sx), ay = CENTER_AXLE_Y_MM;
     double cx = FX(slot < 0 ? CENTER_TARGET_X_MM : sx), cy = CENTER_TARGET_Y_MM;
-    move_result_t r = search_goto(ax, ay - CENTER_STAGE_MM, false);   /* 2026-12-19 (Felix): drive forward with the object, no reversing */
-    if (r != MOVE_OK) { LOG("main", "center: goto staging point: %s", move_result_str(r)); return r; }
-    r = move_turn_to(90.0, TURN_MAX_SPEED);
-    if (r != MOVE_OK) return r;
-
     pose_t p;
     position_get(&p);
-    r = move_straight(ay - p.y, CENTER_APPROACH_SPEED);
+    move_result_t r;
+    if (CENTER_DIRECT && p.y < ay - 50.0) {
+        /* 2026-12-22 (Felix): straight to the place, then turn toward the circle: one turn less, and from P3 the first turn goes left (shorter way).
+         * Was: drive to a point 15 cm below the place, turn to 90 deg, drive up, turn toward the circle */
+        r = search_goto(ax, ay, false);
+        if (r != MOVE_OK) { LOG("main", "center: goto: %s", move_result_str(r)); return r; }
+    } else {
+        r = search_goto(ax, ay - CENTER_STAGE_MM, false);   /* 2026-12-19 (Felix): drive forward with the object, no reversing */
+        if (r != MOVE_OK) { LOG("main", "center: goto staging point: %s", move_result_str(r)); return r; }
+        r = move_turn_to(90.0, TURN_MAX_SPEED);
+        if (r != MOVE_OK) return r;
+        position_get(&p);
+        r = move_straight(ay - p.y, CENTER_APPROACH_SPEED);
+    }
     if (r == MOVE_OK) {
         position_get(&p);
         r = move_turn_to(RAD2DEG(atan2(cy - p.y, cx - p.x)), TURN_MAX_SPEED / 2);   /* front toward the circle centre */
@@ -861,12 +869,14 @@ static void ff_recalibrate(void)
 }
 
 /* 找一個物體：0 = 找到（*out）；-1 = 時間到 / 結束。比賽和測試指令都呼叫這個 */
+static int g_find_stop_left_ms;     /* 2026-12-22: >0 = stop scanning (return -2) when fewer ms are left: the blind round needs them */
 static int find_object(search_target_t *out)
 {
 #if !USE_FRONT_FIRST
     return search_find(out);
 #else
     while (ff_wait_safety()) {
+        if (g_find_stop_left_ms > 0 && game_time_left_ms() < g_find_stop_left_ms) return -2;
         int r = ff_scan_here(out);
         if (r < 0) return -1;
         if (r > 0) return 0;
@@ -1007,7 +1017,7 @@ static void test_go_home(void)
 /* 2026-12-21 (Felix): drive to one of the known starting spots P1..P5 (field 2: Q1..Q5) and grab the object there.
  * Same method as front_grab: drive toward it, accept it only when the ultrasonic reading drops with the distance driven.
  * MOVE_OK = object in the claws, MOVE_ERROR = nothing there, anything else = could not get there */
-typedef struct { int nr; double heading, standoff, extra; } spot_t;
+typedef struct { int nr; double heading, standoff, extra, shift; } spot_t;
 static const spot_t spot_plan[] = SPOT_PLAN;
 #define N_SPOTS ((int)(sizeof spot_plan / sizeof spot_plan[0]))
 
@@ -1024,15 +1034,90 @@ static double claw_room(const pose_t *p, double th, double want)
             const double x = p->x + (d + 5.0 + ROBOT_FRONT_MM) * c - side * ROBOT_HALF_WIDTH_MM * s;
             const double y = p->y + (d + 5.0 + ROBOT_FRONT_MM) * s + side * ROBOT_HALF_WIDTH_MM * c;
             if (x < m || x > FIELD_WIDTH_MM - m || y < m) return d;
+            if (y < CORNER_R_MM && (x < CORNER_R_MM || x > FIELD_WIDTH_MM - CORNER_R_MM) &&
+                hypot(x - (x < CORNER_R_MM ? CORNER_R_MM : FIELD_WIDTH_MM - CORNER_R_MM), y - CORNER_R_MM) > CORNER_R_MM - m) return d;   /* round corner piece */
         }
     return want;
 }
 
-/* around = false: first visit, the object should stand exactly on the spot. around = true: second visit, look around the spot */
-static move_result_t grab_at_spot(const spot_t *sp, bool around)
+/* 2026-12-22 (Felix): corner spot. Go to the curve start, turn to CURVE_H0, drive the curve to CURVE_H1, then straight with the sensor (mode 0) or
+ * blind (mode 2), close the claws, and come out the same way reversing. All numbers in Robot 1 coordinates, FX / FTH mirror them for field 2 */
+static bool g_corner_short = true;     /* 2026-12-22: P2's object is gone, the corner spot may be approached along the short fence */
+static move_result_t grab_curve(const spot_t *sp, int mode)
 {
+    if (mode == 1) { LOG("spot", "%d: corner spot, no search around it (the blind grab comes later)", sp->nr); return MOVE_ERROR; }
     static const double pos[][2] = SEARCH_PRIOR_OBJECTS;
-    const double ox = FX(pos[sp->nr - 1][0]), oy = pos[sp->nr - 1][1];
+    const bool sh = g_corner_short;
+    const double ox = pos[sp->nr - 1][0] + (sh ? CURVE_DX_MM : CURVE_LONG_DX_MM), oy = pos[sp->nr - 1][1] + (sh ? CURVE_DY_MM : CURVE_LONG_DY_MM);
+    const double h0 = sh ? CURVE_H0_DEG : CURVE_LONG_H0_DEG, h1 = sh ? CURVE_H1_DEG : CURVE_LONG_H1_DEG, ux = cos(DEG2RAD(h1)), uy = sin(DEG2RAD(h1));
+    const double lx = ox - (GRAB_REACH_MM + CURVE_LOOK_MM) * ux, ly = oy - (GRAB_REACH_MM + CURVE_LOOK_MM) * uy;   /* axle at the end of the curve */
+    const double la = (sh ? CURVE_SHORT_R_MM : CURVE_R_MM) * DEG2RAD(fabs(h1 - h0));
+    double sx = lx, sy = ly;            /* curve start: walk the curve backward from its end */
+    for (int i = 0; i < 60; i++) {
+        const double t = DEG2RAD(h1 + (h0 - h1) * (i + 0.5) / 60.0);
+        sx -= la / 60.0 * cos(t);
+        sy -= la / 60.0 * sin(t);
+    }
+    const double dturn = wrap_deg(FTH(h1) - FTH(h0));
+    LOG("spot", "%c%d (corner, along the %s fence) at (%.0f, %.0f): curve from (%.0f, %.0f) heading %.0f, %.0f mm, turn %+.0f deg, %s, %d s left", g_field_side == SIDE_LEFT ? 'P' : 'Q',
+        sp->nr, sh ? "short" : "long", FX(ox), oy, FX(sx), sy, FTH(h0), la, dturn, mode == 2 ? "BLIND" : "looking", game_time_left_ms() / 1000);
+    gripper_open();
+    move_result_t r = search_goto(FX(sx), sy, false);
+    if (r == MOVE_STALLED) { move_back_off(100.0, DRIVE_EMPTY_SPEED); r = search_goto(FX(sx), sy, false); }
+    if (r != MOVE_OK) { LOG("spot", "cannot get there: %s", move_result_str(r)); return r == MOVE_ERROR ? MOVE_STALLED : r; }
+    if ((r = move_turn_to(FTH(h0), TURN_MAX_SPEED)) != MOVE_OK) return r;
+    const curve_seg_t in = { la, dturn }, out = { la, -dturn };
+    if ((r = move_curve(&in, 1, CURVE_SPEED, 0.0, CURVE_SPEED)) != MOVE_OK) { LOG("spot", "curve: %s", move_result_str(r)); return r; }
+    {   /* 2026-12-22: on field 2 the curve turned only 26 of 30 deg, the straight then went toward the back wall (left claw rubbed it).
+         * Felix: no extra turn once parallel: correct only a clear error */
+        pose_t q;
+        position_get(&q);
+        if (fabs(wrap_deg(FTH(h1) - q.theta)) > CURVE_END_TOL_DEG) move_turn_fine(FTH(h1));
+    }
+    pose_t a, b;
+    position_get(&a);
+    print_pose("curve end");
+    bool found = false;
+    if (mode == 2) {
+        const double want = CURVE_LOOK_MM + BLIND_EXTRA_MM, go = claw_room(&a, FTH(h1), want);
+        if (go < want - 1.0) LOG("spot", "%d blind: a fence limits the way to %.0f of %.0f mm", sp->nr, go, want);
+        r = move_straight(go, SEARCH_APPROACH_SPEED);
+        found = r == MOVE_OK;
+    } else {
+        r = approach_confirm(claw_room(&a, FTH(h1), CURVE_LOOK_MM + sp->extra), &found);
+    }
+    if (r != MOVE_OK) return r;
+    if (!found && mode == 0) {
+        /* 2026-12-22 (Felix): not seen: do not back out and come again later, the claws are already at the grab point: grab blind now */
+        LOG("spot", "%d not seen: grab BLIND here", sp->nr);
+        mode = 2;
+        found = true;
+    }
+    position_get(&b);
+    if (found) {
+        print_pose("spot at grab");
+        search_forget(FX(ox), oy);
+        if (grab_verified() != 0) return MOVE_ERROR;
+        LOG("spot", "%d %s, %d s left", sp->nr, mode == 2 ? "grabbed blind (maybe nothing in the claws)" : "GRABBED", game_time_left_ms() / 1000);
+    } else {
+        LOG("spot", "%d not seen, back out", sp->nr);
+    }
+    const int sp_out = found ? HOLD_MAX_SPEED : CURVE_SPEED;
+    if ((r = move_straight(-hypot(b.x - a.x, b.y - a.y), sp_out)) != MOVE_OK) return r;
+    if ((r = move_curve_back(&out, 1, sp_out)) != MOVE_OK) { LOG("spot", "curve back: %s", move_result_str(r)); return r; }
+    print_pose("corner out");
+    if (!found) search_forget(FX(ox), oy);
+    return found ? MOVE_OK : MOVE_ERROR;
+}
+
+/* mode 0: first visit, the object should stand exactly on the spot. 1: second visit, look around the spot.
+ * 2 (2026-12-22, Felix): last chance, nothing was found anywhere: take the object as standing on its spot and grab it BLIND */
+static move_result_t grab_at_spot(const spot_t *sp, int mode)
+{
+    const bool around = mode == 1;
+    if (sp->nr == SPOT_CURVE_NR) return grab_curve(sp, mode);
+    static const double pos[][2] = SEARCH_PRIOR_OBJECTS;
+    const double ox = FX(pos[sp->nr - 1][0] + sp->shift), oy = pos[sp->nr - 1][1];   /* where to drive at (the spot, or beside it) */
     pose_t p;
     position_get(&p);
     const bool direct = sp->heading > 900.0;
@@ -1049,7 +1134,7 @@ static move_result_t grab_at_spot(const spot_t *sp, bool around)
 
     static const double aim_first[] = { 0.0, SPOT_AIM_DEG, -SPOT_AIM_DEG }, aim_around[] = SPOT_AROUND_DEG;
     const double *aim = around ? aim_around : aim_first;
-    const int n_aim = around ? (int)(sizeof aim_around / sizeof aim_around[0]) : (int)(sizeof aim_first / sizeof aim_first[0]);
+    const int n_aim = mode == 2 ? 0 : around ? (int)(sizeof aim_around / sizeof aim_around[0]) : (int)(sizeof aim_first / sizeof aim_first[0]);
     for (int i = 0; i < n_aim; i++) {
         position_get(&p);
         const double dir = RAD2DEG(atan2(oy - p.y, ox - p.x)) + aim[i];
@@ -1059,7 +1144,7 @@ static move_result_t grab_at_spot(const spot_t *sp, bool around)
         pose_t a, b;
         position_get(&a);
         double reach = fmax(dist - GRAB_REACH_MM, 0.0) + (around ? SPOT_AROUND_EXTRA_MM : sp->extra);
-        if (around) {
+        {   /* 2026-12-22: also in the first round (P5 is now driven at straight, an aim of +-10 deg would bring a claw to the fence) */
             reach = claw_room(&a, dir, reach);
             if (reach < FRONT_CONFIRM_MM + 20.0) { LOG("spot", "%d aim %+.0f deg: a fence is too close, skip", sp->nr, aim[i]); continue; }
         }
@@ -1076,6 +1161,22 @@ static move_result_t grab_at_spot(const spot_t *sp, bool around)
         position_get(&b);
         LOG("spot", "%d not seen (aim %+.0f deg), back off", sp->nr, aim[i]);
         if ((r = move_straight(-hypot(b.x - a.x, b.y - a.y), DRIVE_EMPTY_SPEED)) != MOVE_OK) return r;
+    }
+    if (mode == 2) {
+        /* 2026-12-22 (Felix): not found at the spot, around it, nor by the scan: drive to the grab point and close the claws */
+        position_get(&p);
+        const double dir = RAD2DEG(atan2(oy - p.y, ox - p.x)), dist = hypot(ox - p.x, oy - p.y);
+        LOG("spot", "%d: not seen, grab BLIND at the spot (%.0f, %.0f)", sp->nr, ox, oy);
+        if ((r = move_turn_to(dir, TURN_MAX_SPEED)) != MOVE_OK) return r;
+        position_get(&p);
+        const double want = fmax(dist - GRAB_REACH_MM, 0.0) + BLIND_EXTRA_MM, go = claw_room(&p, dir, want);
+        if (go < want - 1.0) LOG("spot", "%d blind: a fence limits the way to %.0f of %.0f mm", sp->nr, go, want);
+        if ((r = move_straight(go, SEARCH_APPROACH_SPEED)) != MOVE_OK) return r;
+        search_forget(ox, oy);
+        if (grab_verified() != 0) return MOVE_ERROR;
+        LOG("spot", "%d grabbed blind (maybe nothing in the claws), %d s left", sp->nr, game_time_left_ms() / 1000);
+        if (!direct && sp->heading != 0.0) move_straight(-SPOT_WALL_BACKOFF_MM, DRIVE_MAX_SPEED);
+        return MOVE_OK;
     }
     LOG("spot", "%d: no object %s, go on with the next one", sp->nr, around ? "around it" : "there");
     search_forget(ox, oy);
@@ -1102,16 +1203,25 @@ static void strategy_run(void)
     static const double spot_pos[][2] = SEARCH_PRIOR_OBJECTS;
     for (int i = 0; i < N_SPOTS; i++)       /* test with -p: nothing stands on the other spots, do not drive around them */
         if (!spot_wanted(spot_plan[i].nr)) search_forget(FX(spot_pos[spot_plan[i].nr - 1][0]), spot_pos[spot_plan[i].nr - 1][1]);
+    /* time the blind round needs for all objects still missing */
+#define BLIND_NEED_MS() ({ int n_ = 0; for (int i_ = 0; i_ < N_SPOTS; i_++) if (spot_wanted(spot_plan[i_].nr) && !spot_done[i_]) n_ += is_cylinder(spot_plan[i_].nr) ? SPOT_MIN_TIME_CENTER_MS : SPOT_MIN_TIME_MS; n_; })
+    int scan_until = -1;
     int in_circle = 0;          /* 2026-12-21 (Felix): cylinders (P3, P4) go to the centre circle, cubes (P1, P2, P5) are struck. Was: the first object to the circle */
     while (!game_is_over() && system_running()) {
         if (game_time_left_ms() < RETURN_RESERVE_MS) { LOG("main", "only %d s left: stop looking for objects, go home", game_time_left_ms() / 1000); break; }
         if (placed >= total) { LOG("main", "all %d objects placed, go home", total); break; }
-        if (next_spot >= N_SPOTS && round <= 2) {
+        /* 2026-12-22 (Felix): round 1 = the spots, 2 = around the missing spots, 3 = scan the field (not in -p tests), 4 = grab BLIND at the missing
+         * spots. The scan stops early when the time left is only enough for the blind grabs */
+        if (next_spot >= N_SPOTS && round != 3) {
+            if (round == 4) { LOG("main", "blind round over: %d of %d objects placed", placed, total); break; }
             LOG("main", "round %d over: %d of %d objects placed, %d missing, %d s left", round, placed, total, total - placed, game_time_left_ms() / 1000);
             for (int i = 0; i < N_SPOTS; i++)
                 if (spot_wanted(spot_plan[i].nr) && !spot_done[i]) LOG("main", "  missing: object of spot %d", spot_plan[i].nr);
             round++;
-            if (round == 2) next_spot = 0;
+            if (round == 3 && g_spots) round = 4;
+            next_spot = round == 3 ? N_SPOTS : 0;
+            if (round == 3) LOG("main", "scan the field, stop at %d s left for the blind grabs", BLIND_NEED_MS() / 1000);
+            if (round == 4) LOG("main", "nothing found: grab BLIND at the missing spots");
         }
         cur = -1;
         if (next_spot < N_SPOTS) {
@@ -1124,7 +1234,9 @@ static void strategy_run(void)
                 LOG("main", "only %d s left, not enough for the object of spot %d", game_time_left_ms() / 1000, sp->nr);
                 continue;
             }
-            move_result_t gr = grab_at_spot(sp, round == 2);
+            for (int i = 0; i < N_SPOTS; i++)
+                if (spot_plan[i].nr == 2) g_corner_short = !spot_wanted(2) || spot_done[i];
+            move_result_t gr = grab_at_spot(sp, round == 4 ? 2 : round == 2 ? 1 : 0);
             if (gr == MOVE_ABORT_GAMEOVER) break;
             if (gr == MOVE_ABORT_SAFETY) ff_wait_safety();
             if (gr != MOVE_OK) continue;
@@ -1132,11 +1244,20 @@ static void strategy_run(void)
             break;                          /* test with -p: only these spots, then go home */
         } else {
         /* all spots visited: look for objects that moved or came from the opponent */
-        if (game_time_left_ms() < SPOT_MIN_TIME_MS) { LOG("main", "only %d s left, not enough to search for another object, go home", game_time_left_ms() / 1000); break; }
+        if (game_time_left_ms() < BLIND_NEED_MS()) {
+            LOG("main", "%d s left: stop scanning, grab BLIND at the missing spots", game_time_left_ms() / 1000);
+            round = 4; next_spot = 0;
+            continue;
+        }
         claws_for_looking();                /* 2026-12-13: the sensor can only see ahead with the claws at the rest position; search_approach opens them when close to the object */
 
         search_target_t t;
-        if (find_object(&t) != 0) break;    /* time is up */
+        if (scan_until < 0) scan_until = (int)fmax(game_time_left_ms() - SCAN_MAX_MS, 0);   /* time left when the scan must end */
+        g_find_stop_left_ms = (int)fmax(BLIND_NEED_MS(), scan_until);
+        const int fr = find_object(&t);
+        g_find_stop_left_ms = 0;
+        if (fr == -2) { round = 4; next_spot = 0; LOG("main", "%d s left: stop scanning, grab BLIND at the missing spots", game_time_left_ms() / 1000); continue; }
+        if (fr != 0) break;                 /* time is up */
         LOG("main", "target at (%.0f, %.0f), %d s left", t.x, t.y, game_time_left_ms() / 1000);
 
         move_result_t r = search_approach(&t);
@@ -1197,7 +1318,7 @@ static void usage(const char *prog)
 {
     printf("usage: %s [-s 1|2] [-w 0|1] [-t sec] [-d sec] [-n] [-y] <command> [arg] [arg2]\n"
            "  -s 1|2   field 1 = midline on the robot's left at the start (= L), field 2 = midline on the robot's right (= R)\n"
-           "  -a 8     TEST ONLY, field 2: strike turned this many degrees to the right (0..20, default: config.h)\n"
+           "  -a 8     TEST ONLY: strike turned this many degrees to the right (0..20, default: config.h)\n"
            "  -o 30    TEST ONLY: when struck the object is this many mm further from the wheel than the club centre (default: config.h)\n"
            "  -p 24    TEST ONLY: visit only the object spots P2 and P4 (default all five), then go home\n"
            "           (L|R also accepted; default: config.h)\n"
