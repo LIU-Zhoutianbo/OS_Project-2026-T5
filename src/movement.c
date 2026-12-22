@@ -525,6 +525,59 @@ move_result_t move_turn_to(double abs_deg, int max_speed)
     return move_turn(wrap_deg(abs_deg - p.theta), max_speed);
 }
 
+/* 2026-12-22 (Felix): drive and turn at the same time (an arc, then straight), do not stop and turn in place: saves time.
+ * Plan: the arc of radius GOTO_ARC_R_MM on the side of the turn, leave it where the robot points at the target, then straight.
+ * Only if the whole robot stays GOTO_ARC_CLEAR_MM inside the fences / round corners and away from the midline on the way; else the old way. */
+static double body_gap(double x, double y, double th)
+{
+    static const double pts[][2] = { { ROBOT_FRONT_MM, ROBOT_HALF_WIDTH_MM }, { ROBOT_FRONT_MM, -ROBOT_HALF_WIDTH_MM },
+                                     { -ROBOT_BACK_MM, ROBOT_HALF_WIDTH_MM }, { -ROBOT_BACK_MM, -ROBOT_HALF_WIDTH_MM } };
+    const double c = cos(DEG2RAD(th)), s = sin(DEG2RAD(th));
+    double g = 1e9;
+    for (int i = 0; i < 4; i++) {
+        const double px = x + pts[i][0] * c - pts[i][1] * s, py = y + pts[i][0] * s + pts[i][1] * c;
+        g = fmin(g, fmin(fmin(px, FIELD_WIDTH_MM - px), fmin(py, MIDLINE_Y_MM - GOTO_ARC_MID_MM - py)));
+        if (py < CORNER_R_MM && (px < CORNER_R_MM || px > FIELD_WIDTH_MM - CORNER_R_MM))
+            g = fmin(g, CORNER_R_MM - hypot(px - (px < CORNER_R_MM ? CORNER_R_MM : FIELD_WIDTH_MM - CORNER_R_MM), py - CORNER_R_MM));
+    }
+    return g;
+}
+
+static bool goto_arc(const pose_t *p, double x, double y, int speed, move_result_t *res)
+{
+    const double R = GOTO_ARC_R_MM, th = DEG2RAD(p->theta);
+    const double turn = wrap_deg(RAD2DEG(atan2(y - p->y, x - p->x)) - p->theta);
+    if (!GOTO_ARC || fabs(turn) < GOTO_ARC_MIN_DEG) return false;
+    const double side = turn > 0 ? 1.0 : -1.0;                       /* 1 = left (counter-clockwise) */
+    const double cx = p->x - side * R * sin(th), cy = p->y + side * R * cos(th);
+    const double d = hypot(x - cx, y - cy);
+    if (d < R + 50.0) return false;                                   /* target too close: the arc can not point at it */
+    const double phi = atan2(y - cy, x - cx), beta = phi - side * acos(R / d);   /* where the robot leaves the circle */
+    double arc = RAD2DEG(beta + side * M_PI / 2.0) - p->theta;      /* heading change on the arc */
+    arc = side > 0 ? fmod(fmod(arc, 360.0) + 360.0, 360.0) : -fmod(fmod(-arc, 360.0) + 360.0, 360.0);
+    if (fabs(arc) > 200.0) return false;
+    const double la = R * DEG2RAD(fabs(arc)), ls = sqrt(d * d - R * R);
+    for (double t = 0; t <= la + ls; t += 10.0) {                     /* the whole way must be clear */
+        double px, py, ph;
+        if (t < la) {
+            const double a = DEG2RAD(t / la * arc);
+            ph = p->theta + t / la * arc;
+            px = cx + side * R * sin(th + a);
+            py = cy - side * R * cos(th + a);
+        } else {
+            ph = p->theta + arc;
+            px = cx + R * cos(beta) + (t - la) * cos(DEG2RAD(ph));
+            py = cy + R * sin(beta) + (t - la) * sin(DEG2RAD(ph));
+        }
+        if (body_gap(px, py, ph) < GOTO_ARC_CLEAR_MM) return false;
+    }
+    const curve_seg_t seg[2] = { { la, arc }, { ls, 0.0 } };
+    const int v = gripper_is_closed() ? HOLD_MAX_SPEED : speed;
+    LOG("move", "goto (%.0f, %.0f): arc %+.0f deg (%.0f mm), then %.0f mm straight, no stop", x, y, arc, la, ls);
+    *res = move_curve(seg, 2, v, la + ls - 150.0, DRIVE_MIN_SPEED * 2);
+    return true;
+}
+
 move_result_t move_goto(double x, double y, int speed, bool allow_reverse)
 {
     /* 2026-12-20: retries. A blocked straight escapes (back off + side-step) and the robot tries again from where it ended up,
@@ -542,6 +595,13 @@ move_result_t move_goto(double x, double y, int speed, bool allow_reverse)
         if (allow_reverse && fabs(turn) > 90.0) {      /* 倒車過去比較近 */
             turn = wrap_deg(turn + 180.0);
             dist = -dist;
+        }
+        if (attempt == 0 && turn_fails == 0 && dist > 0) {
+            move_result_t ar;
+            if (goto_arc(&p, x, y, speed, &ar)) {
+                if (ar != MOVE_OK && ar != MOVE_STALLED) return ar;
+                continue;                       /* small rest (or stalled): the old way from where it ended */
+            }
         }
         if (turn_fails >= 2 && fabs(turn) > TURN_TOL_DEG) turn -= copysign(360.0, turn);   /* the other way round */
         move_result_t r = move_turn(turn, TURN_MAX_SPEED);

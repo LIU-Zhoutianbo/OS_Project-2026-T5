@@ -1025,9 +1025,10 @@ static const char *g_spots;      /* option -p 24: only visit these spots (tests 
 static bool spot_wanted(int nr) { return !g_spots || strchr(g_spots, '0' + nr); }
 
 /* how far the robot can drive straight on from here (heading th) before an open claw comes too close to a fence */
+static double g_claw_margin = SPOT_AROUND_FENCE_MM;   /* 2026-12-22: smaller for the last straight into the corner */
 static double claw_room(const pose_t *p, double th, double want)
 {
-    const double c = cos(DEG2RAD(th)), s = sin(DEG2RAD(th)), m = SPOT_AROUND_FENCE_MM;
+    const double c = cos(DEG2RAD(th)), s = sin(DEG2RAD(th)), m = g_claw_margin;
     double d = 0;
     for (; d < want; d += 5.0)
         for (int side = -1; side <= 1; side += 2) {
@@ -1078,14 +1079,19 @@ static move_result_t grab_curve(const spot_t *sp, int mode)
     position_get(&a);
     print_pose("curve end");
     bool found = false;
+    /* 2026-12-22: field 2 stopped 2.5 cm short of the cube (the claw tip came within 12 mm of the back wall by the calculated pose), Felix: 1.5 cm further */
+    g_claw_margin = CORNER_FENCE_MM;
     if (mode == 2) {
         const double want = CURVE_LOOK_MM + BLIND_EXTRA_MM, go = claw_room(&a, FTH(h1), want);
         if (go < want - 1.0) LOG("spot", "%d blind: a fence limits the way to %.0f of %.0f mm", sp->nr, go, want);
         r = move_straight(go, SEARCH_APPROACH_SPEED);
         found = r == MOVE_OK;
     } else {
-        r = approach_confirm(claw_room(&a, FTH(h1), CURVE_LOOK_MM + sp->extra), &found);
+        const double want = CURVE_LOOK_MM + sp->extra, go = claw_room(&a, FTH(h1), want);
+        if (go < want - 1.0) LOG("spot", "%d: a fence limits the way to %.0f of %.0f mm", sp->nr, go, want);
+        r = approach_confirm(go, &found);
     }
+    g_claw_margin = SPOT_AROUND_FENCE_MM;
     if (r != MOVE_OK) return r;
     if (!found && mode == 0) {
         /* 2026-12-22 (Felix): not seen: do not back out and come again later, the claws are already at the grab point: grab blind now */

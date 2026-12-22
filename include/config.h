@@ -157,7 +157,7 @@
                                       * start area, because the club is on the left and it cannot strike parallel along its own wall. -w 0 = old drop + aim method (PLACE2_AXLE) */
 #define STRIKE2_OBJ_Y_MM     (MIDLINE_Y_MM - 100.0)   /* 2026-12-21 (Felix): field 2 strikes 3 cm further forward than field 1: object centre 10 cm from the midline */
 #define STRIKE1_RIGHT_DEG    3.0     /* 2026-12-22: 0 -> 3 (Felix: -a 3 was the best of 3, 6, -o 15). field 1 strike turned this much to the right (away from our side wall), test with -a. Felix: the cube hit the side wall and bounced into the area */
-#define STRIKE2_RIGHT_DEG    20.0    /* 2026-12-21 (Felix): 10 -> 20. Field 2: the cube went far enough but drifted out of the opponent start area on the side of the field
+#define STRIKE2_RIGHT_DEG    17.0    /* 2026-12-22: 20 -> 17 (Felix: the cube bounced off the side wall; -a 17 with power 91 good). 2026-12-21 (Felix): 10 -> 20. Field 2: the cube went far enough but drifted out of the opponent start area on the side of the field
                                         middle: the whole strike is turned this much further to the right (toward the side wall). 20 leaves only 23 mm between robot and side wall: not further */
 #define STRIKE2_LANE_OUT_MM  15.0    /* 2026-12-21: 30 -> 15 (Felix compared: better; further out the club only catches the corner of the cube). 2026-12-21: 25 -> 30 (Felix: further from the wheel, it slides too short). 2026-12-21: 15 -> 25 (Felix): 1 cm further from the left wheel, both fields. 2026-12-21 (Felix): field 2: object 1 cm further from the left wheel than in field 1 (STRIKE_LANE_OUT_MM). Flies off at an angle? -> back to 5 */
 #define STRIKE2_OBJ_X_MM     (FIELD_WIDTH_MM - 350.0)   /* field 2 coordinates: object centre x when it is struck (y = STRIKE2_OBJ_Y_MM). Strike axle is then ~22 cm from our wall */
@@ -247,8 +247,14 @@
 #define CURVE_LONG_DY_MM        0.0
 #define CURVE_R_MM              500.0
 #define CURVE_LOOK_MM           120.0
+#define CORNER_FENCE_MM         4.0     /* 2026-12-22: last straight into the corner: claw tips may come this close to the fence / round corner (else 12) */
 #define CURVE_END_TOL_DEG       2.0     /* after the curve: turn to CURVE_H1 only if further off than this */
 #define CURVE_SPEED             200
+#define GOTO_ARC                1       /* 2026-12-22 (Felix): goto turns while driving (arc, then straight) instead of stop - turn - drive */
+#define GOTO_ARC_R_MM           200.0   /* arc radius */
+#define GOTO_ARC_MIN_DEG        8.0     /* smaller turns: the old way (straight with heading control) */
+#define GOTO_ARC_CLEAR_MM       40.0    /* the robot's corners stay this far inside the fences / round corners on the whole way, else the old way */
+#define GOTO_ARC_MID_MM         60.0    /* ... and this far from the midline */
 #define UNSTUCK_DEG             12.0    /* 2026-12-22 (Felix): a stuck turn turns back this much the other way, then tries again */
 #define UNSTUCK_TRIES           2
 #define SCAN_MAX_MS             30000   /* 2026-12-22 (Felix: too long before the blind grab): scan the field at most this long, then grab blind */
@@ -438,7 +444,7 @@
  * SHOTn_SIDE_MM (n = field) = strike lane this much further from our side wall. A cube is 50 mm wide, the start area 300 mm: three lanes side by side */
 #define SHOT1_SIDE_MM        { 0.0, 70.0, 130.0 }
 #define SHOT2_SIDE_MM        { 0.0, 60.0, 115.0 }
-#define LAUNCH_POWER2_PCT    92      /* 2026-12-21: 85 -> 92 (Felix: the cube must slide about 4 cm further than on field 1). 2026-12-21: 78 -> 85 (Felix: a bit more on field 2, the way is longer there: diagonal). 2026-12-21: 75 -> 78, stopped at the near corner of the opponent start area. 2026-12-21: field 2 strike power, 80 slid a bit too far there (Felix); field 1 keeps LAUNCH_POWER_PCT */
+#define LAUNCH_POWER2_PCT    91      /* 2026-12-22: 92 -> 91 (Felix). 2026-12-21: 85 -> 92 (Felix: the cube must slide about 4 cm further than on field 1). 2026-12-21: 78 -> 85 (Felix: a bit more on field 2, the way is longer there: diagonal). 2026-12-21: 75 -> 78, stopped at the near corner of the opponent start area. 2026-12-21: field 2 strike power, 80 slid a bit too far there (Felix); field 1 keeps LAUNCH_POWER_PCT */
 #define LAUNCH_DIRECT        1       /* 2026-12-19: 1 = swing with raw motor power (LAUNCH_POWER_PCT % duty, no speed regulation): stronger hit. 0 = old regulated run to LAUNCH_ANGLE_DEG */
 #define LAUNCH_WINDUP_DEG    90      /* 2026-12-20: 60 → 90 (Felix: object still slides too short). 2026-12-19: before a direct swing, pull the club this many degrees further back (slowly) for a longer run-up. Watch that it does not hit the body; 0 = off */
 #define LAUNCH_DIRECT_BRAKE_DEG 50   /* 2026-12-21: 140 -> 50 (Felix: swinging to 60 deg in front is enough); it runs on ~10 deg after the brake. 2026-12-19: with LAUNCH_DIRECT, brake when the club passes this angle (it overshoots; check the log "stopped at" stays well clear of the body/floor) */
