@@ -873,7 +873,8 @@ static void ff_recalibrate(void)
 }
 
 /* 找一個物體：0 = 找到（*out）；-1 = 時間到 / 結束。比賽和測試指令都呼叫這個 */
-static int g_find_stop_left_ms;     /* 2026-12-22: >0 = stop scanning (return -2) when fewer ms are left: the blind round needs them */
+static bool g_last_blind;          /* 2026-12-22: the last grab_at_spot closed the claws blind (maybe nothing held) */
+static int g_find_stop_left_ms;     /* 2026-12-22: >0 = stop scanning (return -2) when fewer ms are left: time to go home */
 static int find_object(search_target_t *out)
 {
 #if !USE_FRONT_FIRST
@@ -1110,6 +1111,7 @@ static move_result_t grab_curve(const spot_t *sp, int mode)
         print_pose("spot at grab");
         search_forget(FX(ox), oy);
         if (grab_verified() != 0) return MOVE_ERROR;
+        g_last_blind = mode == 2;
         LOG("spot", "%d %s, %d s left", sp->nr, mode == 2 ? "grabbed blind (maybe nothing in the claws)" : "GRABBED", game_time_left_ms() / 1000);
     } else {
         LOG("spot", "%d not seen, back out", sp->nr);
@@ -1188,6 +1190,7 @@ static move_result_t grab_at_spot(const spot_t *sp, int mode)
         if ((r = move_straight(go, SEARCH_APPROACH_SPEED)) != MOVE_OK) return r;
         search_forget(ox, oy);
         if (grab_verified() != 0) return MOVE_ERROR;
+        g_last_blind = true;
         LOG("spot", "%d grabbed blind (maybe nothing in the claws), %d s left", sp->nr, game_time_left_ms() / 1000);
         if (!direct && sp->heading != 0.0) move_straight(-SPOT_WALL_BACKOFF_MM, DRIVE_MAX_SPEED);
         return MOVE_OK;
@@ -1217,26 +1220,28 @@ static void strategy_run(void)
     static const double spot_pos[][2] = SEARCH_PRIOR_OBJECTS;
     for (int i = 0; i < N_SPOTS; i++)       /* test with -p: nothing stands on the other spots, do not drive around them */
         if (!spot_wanted(spot_plan[i].nr)) search_forget(FX(spot_pos[spot_plan[i].nr - 1][0]), spot_pos[spot_plan[i].nr - 1][1]);
-    /* time the blind round needs for all objects still missing */
-#define BLIND_NEED_MS() ({ int n_ = 0; for (int i_ = 0; i_ < N_SPOTS; i_++) if (spot_wanted(spot_plan[i_].nr) && !spot_done[i_]) n_ += is_cylinder(spot_plan[i_].nr) ? SPOT_MIN_TIME_CENTER_MS : SPOT_MIN_TIME_MS; n_; })
-    int scan_until = -1;
+    int n_blind = 0;            /* 2026-12-22: grabs that closed the claws blind: maybe nothing was held, so the field scan at the end is worth it */
     bool recal_done = false;
     int in_circle = 0;          /* 2026-12-21 (Felix): cylinders (P3, P4) go to the centre circle, cubes (P1, P2, P5) are struck. Was: the first object to the circle */
     while (!game_is_over() && system_running()) {
         if (game_time_left_ms() < RETURN_RESERVE_MS) { LOG("main", "only %d s left: stop looking for objects, go home", game_time_left_ms() / 1000); break; }
-        if (placed >= total) { LOG("main", "all %d objects placed, go home", total); break; }
-        /* 2026-12-22 (Felix): round 1 = the spots, 2 = around the missing spots, 3 = scan the field (not in -p tests), 4 = grab BLIND at the missing
-         * spots. The scan stops early when the time left is only enough for the blind grabs */
-        if (next_spot >= N_SPOTS && round != 3) {
-            if (round == 4) { LOG("main", "blind round over: %d of %d objects placed", placed, total); break; }
+        /* 2026-12-22 (Felix): round 1 = the spots, 2 = around the missing spots (not the corner spot), 3 = grab BLIND at the spots still missing,
+         * 4 = scan the field with the time that is left (not in -p tests), only if a blind grab may have closed on nothing: what it finds goes to the circle */
+        const bool want_scan = !g_spots && n_blind > 0;
+        if (placed >= total && round < 4) {
+            if (!want_scan) { LOG("main", "all %d objects placed, go home", total); break; }
+            round = 4; next_spot = N_SPOTS;
+            LOG("main", "all spots done, %d grabbed blind: scan the field with the %d s left", n_blind, game_time_left_ms() / 1000);
+        }
+        if (next_spot >= N_SPOTS && round < 4) {
             LOG("main", "round %d over: %d of %d objects placed, %d missing, %d s left", round, placed, total, total - placed, game_time_left_ms() / 1000);
             for (int i = 0; i < N_SPOTS; i++)
                 if (spot_wanted(spot_plan[i].nr) && !spot_done[i]) LOG("main", "  missing: object of spot %d", spot_plan[i].nr);
             round++;
-            if (round == 3 && g_spots) round = 4;
-            next_spot = round == 3 ? N_SPOTS : 0;
-            if (round == 3) LOG("main", "scan the field, stop at %d s left for the blind grabs", BLIND_NEED_MS() / 1000);
-            if (round == 4) LOG("main", "nothing found: grab BLIND at the missing spots");
+            if (round == 4 && g_spots) { LOG("main", "test with -p: no field scan, go home"); break; }
+            next_spot = round == 4 ? N_SPOTS : 0;
+            if (round == 3) LOG("main", "not found: grab BLIND at the missing spots");
+            if (round == 4) LOG("main", "scan the field with the %d s left", game_time_left_ms() / 1000);
         }
         cur = -1;
         bool scan_obj = false;
@@ -1252,27 +1257,22 @@ static void strategy_run(void)
             }
             for (int i = 0; i < N_SPOTS; i++)
                 if (spot_plan[i].nr == 2) g_corner_short = !spot_wanted(2) || spot_done[i];
-            move_result_t gr = grab_at_spot(sp, round == 4 ? 2 : round == 2 ? 1 : 0);
+            g_last_blind = false;
+            move_result_t gr = grab_at_spot(sp, round == 3 ? 2 : round == 2 ? 1 : 0);
             if (gr == MOVE_ABORT_GAMEOVER) break;
             if (gr == MOVE_ABORT_SAFETY) ff_wait_safety();
             if (gr != MOVE_OK) continue;
+            if (g_last_blind) n_blind++;
         } else if (g_spots) {
             break;                          /* test with -p: only these spots, then go home */
         } else {
-        /* all spots visited: look for objects that moved or came from the opponent */
-        if (game_time_left_ms() < BLIND_NEED_MS()) {
-            LOG("main", "%d s left: stop scanning, grab BLIND at the missing spots", game_time_left_ms() / 1000);
-            round = 4; next_spot = 0;
-            continue;
-        }
+        /* all spots done (some blind): look for objects that moved or that the blind grabs missed, until it is time to go home */
         claws_for_looking();                /* 2026-12-13: the sensor can only see ahead with the claws at the rest position; search_approach opens them when close to the object */
 
         search_target_t t;
-        if (scan_until < 0) scan_until = (int)fmax(game_time_left_ms() - SCAN_MAX_MS, 0);   /* time left when the scan must end */
-        g_find_stop_left_ms = (int)fmax(BLIND_NEED_MS(), scan_until);
+        g_find_stop_left_ms = RETURN_RESERVE_MS;   /* 2026-12-22: the scan is the last round now, it runs until the time to go home */
         const int fr = find_object(&t);
         g_find_stop_left_ms = 0;
-        if (fr == -2) { round = 4; next_spot = 0; LOG("main", "%d s left: stop scanning, grab BLIND at the missing spots", game_time_left_ms() / 1000); continue; }
         if (fr != 0) break;                 /* time is up */
         move_set_hold_speed(HOLD_MAX_SPEED);   /* found by the scan: goes to the circle, carried like a cylinder */
         LOG("main", "target at (%.0f, %.0f), %d s left", t.x, t.y, game_time_left_ms() / 1000);
